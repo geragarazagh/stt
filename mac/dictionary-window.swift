@@ -131,12 +131,7 @@ import AppKit
 
     func show() {
         reload()
-        if !panel.isVisible, let main = beside?() {
-            let f = main.frame, s = main.screen?.visibleFrame ?? f
-            var x = f.maxX + 12
-            if x + panel.frame.width > s.maxX { x = f.midX - panel.frame.width / 2 }
-            panel.setFrameTopLeftPoint(NSPoint(x: x, y: f.maxY))
-        }
+        if !panel.isVisible { position() }
         panel.orderFrontRegardless()
         panel.makeKey()
         NSApp.activate(ignoringOtherApps: true)
@@ -144,6 +139,22 @@ import AppKit
         panel.makeFirstResponder(field)
         if let editor = field.currentEditor() { editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0) }
         scrollToEnd()
+    }
+
+    // Beside Settings (right, else left, top edges level) when it is visible and fits; otherwise centred on screen.
+    private func position() {
+        guard let main = beside?(), main.isVisible, let screen = (main.screen ?? NSScreen.main)?.visibleFrame else {
+            panel.center()
+            return
+        }
+        let size = panel.frame.size, gap: CGFloat = 12
+        let y = min(max(main.frame.maxY - size.height, screen.minY), max(screen.maxY - size.height, screen.minY))
+        for x in [main.frame.maxX + gap, main.frame.minX - gap - size.width]
+        where screen.contains(NSRect(x: x, y: y, width: size.width, height: size.height)) {
+            panel.setFrameOrigin(NSPoint(x: x, y: y))
+            return
+        }
+        panel.center()
     }
 
     // What is stored now: at opening, and when another device of the person's changed the dictionary (store.swift). Not in

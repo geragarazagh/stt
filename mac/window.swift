@@ -12,7 +12,7 @@ import AppKit
 import Carbon.HIToolbox
 import ServiceManagement
 
-struct Shortcut: Equatable {
+struct Shortcut: Equatable, Sendable {
     var key: Int    // virtual key code
     var mods: Int   // Carbon modifiers: cmdKey, optionKey, controlKey, shiftKey
 }
@@ -112,14 +112,15 @@ final class AppIconView: NSImageView {
     let name: String
     let github: String
     let login: SMAppService
-    var shortcut: Shortcut
+    var shortcut: Shortcut { didSet { onStateChange?() } }
     var hotKey: EventHotKeyRef?
-    var cancelKey: Shortcut? // a second recorded key, for an app that has something to cancel
+    var cancelKey: Shortcut? { didSet { onStateChange?() } } // a second recorded key, for an app that has something to cancel
     var recordingCancel = false
     var tapOwnsKeys = false  // an app with its own event tap hears macOS's keys too, so they are allowed
+    var onStateChange: (() -> Void)?
     let extra: NSView?       // an app's own rows, between Open at Login and the links
     let above: NSView?       // an app's own rows above the shortcuts (STT: model and language, the choices the rest depends on)
-    var recording = false
+    var recording = false { didSet { onStateChange?() } }
     let panel: NSPanel
     let keyButton = NSButton(title: "", target: nil, action: nil)
     let cancelButton = NSButton(title: "", target: nil, action: nil)
@@ -296,9 +297,9 @@ final class AppIconView: NSImageView {
         }
     }
 
-    func windowDidBecomeKey(_ n: Notification) { refreshLogin() }
-    func windowDidResignKey(_ n: Notification) { cancelRecording() }
-    func windowWillClose(_ n: Notification) { cancelRecording() }
+    func windowDidBecomeKey(_ n: Notification) { refreshLogin(); onStateChange?() }
+    func windowDidResignKey(_ n: Notification) { cancelRecording(); onStateChange?() }
+    func windowWillClose(_ n: Notification) { cancelRecording(); onStateChange?() }
 
     @objc func openLink(_ b: NSButton) {
         if let s = b.toolTip, let u = URL(string: s) { NSWorkspace.shared.open(u) }

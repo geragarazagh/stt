@@ -57,43 +57,106 @@ import SwiftUI
     }
 }
 
+/// AppKit trims a window that reaches past the screen's usable area each time it is ordered in, and a tiled half does
+/// reach a few points past visibleFrame (into the Dock's margin). Leave any frame inside the screen alone so tiling,
+/// Fill, Center, and Return to Previous Size behave cleanly; still constrain frames that leave the screen.
+final class STTWindow: NSWindow {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        if let s = screen ?? self.screen, s.frame.contains(frameRect) { return frameRect }
+        return super.constrainFrameRect(frameRect, to: screen)
+    }
+}
+
 @MainActor final class MainWindow: NSObject, NSWindowDelegate {
     let window: NSWindow
     var closed: () -> Void = {}
     // Audio or video dropped anywhere on the window is transcribed to a .txt beside it, as a drop on Settings does.
     let drop = WindowDrop(frame: .zero)
 
+    // Content minimum: content list (240) + detail (340) + enough width over detail so Share, Delete and the toolbar
+    // search field stay unfolded at minimum, while still fitting a half-screen tile on a 13" MacBook Air (1440 pt).
+    // Height fits the expanded RecordBar + list rows and the Detail editor + PlayerBar with no extra scroll bars.
+    static let baseMinSize = NSSize(width: 660, height: 440)
+    static let maxDefaultSize = NSSize(width: 1120, height: 760)
+
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window = STTWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
         window.title = "STT"
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.toolbarStyle = .unified
         let host = NSHostingController(rootView: ShelfView().environmentObject(Shelf.shared))
-        // The window keeps the size it is given or the person's own; SwiftUI sets only the smallest size, at which the
-        // list, the open text and the player all still fit (ShelfView's frame). With no minimum it could be dragged to
-        // nothing (his recording 2026-11-11 17:58: «меньше ты не будешь делать»); window.minSize alone was overridden
-        // by the hosting controller.
-        host.sizingOptions = [.minSize]
+        // Window sizing and minimum are owned here (clamped to the active screen's visibleFrame) so SwiftUI never
+        // overrides window.minSize or fights macOS tiling, Center, Fill, or Return to Previous Size.
+        host.sizingOptions = []
         window.contentViewController = host
-        window.setContentSize(NSSize(width: 820, height: 520))   // the controller's view set it to the minimum on macOS 13
         drop.frame = host.view.bounds
         drop.autoresizingMask = [.width, .height]
         host.view.addSubview(drop)
         window.delegate = self
-        if !window.setFrameUsingName("STT") { window.center() }
+        applyMinimum()
+        if !window.setFrameUsingName("STT") {
+            window.setFrame(Self.firstFrame(on: window.screen ?? NSScreen.main, minimum: window.minSize), display: false)
+        }
+        fitOnScreen()
         window.setFrameAutosaveName("STT")
     }
 
     func show() {
         Shelf.shared.reload()
+        applyMinimum()
+        fitOnScreen()
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func windowWillClose(_ n: Notification) { closed() }
+    func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
+
+    /// Minimum size derived from content + toolbar needs, clamped to the active screen's visible area so smaller
+    /// displays (13" Air, 1024x768) never get a minimum larger than the screen.
+    func applyMinimum() {
+        let v = (window.screen ?? NSScreen.main)?.visibleFrame.size
+            ?? NSSize(width: Self.baseMinSize.width, height: Self.baseMinSize.height)
+        let next = NSSize(
+            width: max(320, min(Self.baseMinSize.width, v.width.rounded(.down))),
+            height: max(240, min(Self.baseMinSize.height, v.height.rounded(.down)))
+        )
+        if window.minSize != next { window.minSize = next }
+        if window.frame.width < next.width - 0.5 || window.frame.height < next.height - 0.5 { fitOnScreen() }
+    }
+
+    /// Keep the frame on-screen and at least minSize without touching valid frames inside screen.frame (e.g. tiles).
+    func fitOnScreen() {
+        guard let screen = window.screen ?? NSScreen.main else { return }
+        if screen.frame.contains(window.frame)
+            && window.frame.width >= window.minSize.width - 0.5
+            && window.frame.height >= window.minSize.height - 0.5 { return }
+        let v = screen.visibleFrame
+        var f = window.frame
+        f.size.width = min(max(f.width, window.minSize.width), max(v.width, window.minSize.width))
+        f.size.height = min(max(f.height, window.minSize.height), max(v.height, window.minSize.height))
+        f.origin.x = min(max(f.minX, v.minX), max(v.maxX - f.width, v.minX))
+        f.origin.y = min(max(f.minY, v.minY), max(v.maxY - f.height, v.minY))
+        if f != window.frame { window.setFrame(f, display: window.isVisible) }
+    }
+
+    /// First-open frame: proportional to the screen's visible area, clamped between minimum and maxDefaultSize (with an
+    /// 8 pt screen margin), centred horizontally and a third of the way down as NSWindow.center() places it.
+    static func firstFrame(on screen: NSScreen?, minimum: NSSize) -> NSRect {
+        let v = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let margin: CGFloat = 8
+        let maxW = max(minimum.width, min(maxDefaultSize.width, v.width - 2 * margin))
+        let maxH = max(minimum.height, min(maxDefaultSize.height, v.height - 2 * margin))
+        let w = max(minimum.width, min((v.width * 0.58).rounded(), maxW))
+        let h = max(minimum.height, min((v.height * 0.62).rounded(), maxH))
+        let x = (v.midX - w / 2).rounded()
+        let y = (v.minY + (v.height - h) * 2 / 3).rounded()
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
 }
 
 // MARK: views
@@ -214,7 +277,6 @@ struct ShelfView: View {
             // The player's three buttons, its times and the model's name in one row need this much.
             .navigationSplitViewColumnWidth(min: 340, ideal: 480)
         }
-        .frame(minWidth: 640, minHeight: 440)
         .modifier(SearchInToolbar(text: $search))
         .toolbar {
             ToolbarItemGroup {

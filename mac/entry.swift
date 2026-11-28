@@ -114,30 +114,198 @@ func notBluetooth() -> AudioDeviceID? {
 // A session event tap, the way Handy does it. It runs ahead of macOS's own shortcuts: Option-Command-Space belongs
 // to macOS by default and RegisterEventHotKey never hears it, while the tap takes it with nothing switched off in
 // System Settings. It needs Accessibility, which pasting needs anyway. Without it the Carbon key of AppWindow still works.
-private var tapPort: CFMachPort?
-private var tapHandler: ((_ key: Int, _ mods: Int, _ down: Bool, _ repeated: Bool) -> Bool)?
+//
+// Runs on its own dedicated background Thread + CFRunLoop so main-thread work (SwiftUI layout, audio/model startup,
+// modal alerts) never stalls system-wide typing or triggers macOS tapDisabledByTimeout (stress matrix #13).
+struct KeyTapState: Equatable, Sendable {
+    var shortcut: Shortcut
+    var cancelKey: Shortcut?
+    var isRecording: Bool
+    var capturingShortcut: Bool
+}
 
-func startKeyTap(_ handler: @escaping (Int, Int, Bool, Bool) -> Bool) -> Bool {
-    tapHandler = handler
-    let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
-    guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, _ in
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tapPort { CGEvent.tapEnable(tap: tapPort, enable: true) }
+enum KeyTapAction: Sendable {
+    case pressed
+    case released
+    case cancel
+    case recorded(key: Int, mods: Int)
+}
+
+final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared state is guarded by Core.lock
+    // Held strongly by the tap thread while its run loop runs, so `userInfo` (passUnretained) stays valid for every
+    // callback invocation. KeyTap owns Core and calls stop() in deinit, which wakes and exits the thread (no cycle).
+    private final class Core: @unchecked Sendable {   // shared fields guarded by lock; swallow* touched only on the tap thread
+        let lock = NSLock()
+        var state: KeyTapState
+        var started = false
+        var stopped = false
+        var port: CFMachPort?
+        var source: CFRunLoopSource?
+        var runLoop: CFRunLoop?
+        // Touched only on the tap thread inside handle().
+        var swallowUp = -1
+        var swallowIsShortcut = false
+        let onAction: @Sendable (KeyTapAction) -> Void
+
+        init(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
+            self.state = state
+            self.onAction = onAction
+        }
+
+        func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                lock.lock()
+                let active = !stopped
+                let p = port
+                lock.unlock()
+                if active, let p { CGEvent.tapEnable(tap: p, enable: true) }
+                return Unmanaged.passUnretained(event)
+            }
+            guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
+
+            let f = event.flags
+            var mods = 0
+            if f.contains(.maskCommand) { mods |= cmdKey }
+            if f.contains(.maskAlternate) { mods |= optionKey }
+            if f.contains(.maskControl) { mods |= controlKey }
+            if f.contains(.maskShift) { mods |= shiftKey }
+            let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            let down = type == .keyDown
+            let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
+            lock.lock()
+            let stoppedNow = stopped
+            let s = state
+            lock.unlock()
+            if stoppedNow { return Unmanaged.passUnretained(event) }
+
+            if !down {
+                guard key == swallowUp else { return Unmanaged.passUnretained(event) }
+                let wasShortcut = swallowIsShortcut
+                swallowUp = -1
+                swallowIsShortcut = false
+                if wasShortcut { dispatch(.released) }
+                return nil
+            }
+            if s.capturingShortcut {
+                swallowUp = key
+                swallowIsShortcut = false
+                dispatch(.recorded(key: key, mods: mods))
+                return nil
+            }
+            if key == s.shortcut.key && mods == s.shortcut.mods {
+                if !repeated { dispatch(.pressed) }
+                swallowUp = key
+                swallowIsShortcut = true
+                return nil
+            }
+            if s.isRecording, let c = s.cancelKey, key == c.key && mods == c.mods {
+                dispatch(.cancel)
+                swallowUp = key
+                swallowIsShortcut = false
+                return nil
+            }
             return Unmanaged.passUnretained(event)
         }
-        let f = event.flags
-        var mods = 0
-        if f.contains(.maskCommand) { mods |= cmdKey }
-        if f.contains(.maskAlternate) { mods |= optionKey }
-        if f.contains(.maskControl) { mods |= controlKey }
-        if f.contains(.maskShift) { mods |= shiftKey }
-        let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
-        let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        return tapHandler?(key, mods, type == .keyDown, repeated) == true ? nil : Unmanaged.passUnretained(event)
-    }, userInfo: nil) else { return false }
-    tapPort = port
-    CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, port, 0), .commonModes)
-    return true
+
+        private func dispatch(_ action: KeyTapAction) {
+            let send = onAction
+            DispatchQueue.main.async { send(action) }
+        }
+    }
+
+    private let core: Core
+
+    init?(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
+        let core = Core(state: state, onAction: onAction)
+        self.core = core
+        let ready = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            let rl = CFRunLoopGetCurrent()
+            let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
+            let userInfo = Unmanaged.passUnretained(core).toOpaque()
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: { _, type, event, info in
+                    guard let info else { return Unmanaged.passUnretained(event) }
+                    return Unmanaged<Core>.fromOpaque(info).takeUnretainedValue().handle(type: type, event: event)
+                },
+                userInfo: userInfo
+            ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+                ready.signal()
+                return
+            }
+
+            core.lock.lock()
+            let alreadyStopped = core.stopped
+            if !alreadyStopped {
+                core.port = port
+                core.source = source
+                core.runLoop = rl
+                core.started = true
+            }
+            core.lock.unlock()
+
+            if alreadyStopped {
+                CFMachPortInvalidate(port)
+                ready.signal()
+                return
+            }
+
+            CFRunLoopAddSource(rl, source, .commonModes)
+            CGEvent.tapEnable(tap: port, enable: true)
+            ready.signal()
+
+            CFRunLoopRun()
+
+            // Clean teardown on the tap thread once CFRunLoopStop() returns.
+            core.lock.lock()
+            let p = core.port
+            let s = core.source
+            core.port = nil
+            core.source = nil
+            core.runLoop = nil
+            core.lock.unlock()
+
+            if let s {
+                CFRunLoopRemoveSource(rl, s, .commonModes)
+                CFRunLoopSourceInvalidate(s)
+            }
+            if let p {
+                CGEvent.tapEnable(tap: p, enable: false)
+                CFMachPortInvalidate(p)
+            }
+        }
+        thread.name = "com.geragaraza.stt.keytap"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+        core.lock.lock()
+        let ok = core.started
+        core.lock.unlock()
+        if !ok { return nil }
+    }
+
+    func update(state: KeyTapState) {
+        core.lock.lock()
+        core.state = state
+        core.lock.unlock()
+    }
+
+    func stop() {
+        core.lock.lock()
+        core.stopped = true
+        let rl = core.runLoop
+        let p = core.port
+        core.lock.unlock()
+        if let p { CGEvent.tapEnable(tap: p, enable: false) }
+        if let rl { CFRunLoopStop(rl) }
+    }
+
+    deinit { stop() }
 }
 
 // MARK: app
@@ -149,7 +317,8 @@ func startKeyTap(_ handler: @escaping (Int, Int, Bool, Bool) -> Bool) -> Bool {
     let recorder = Recorder()
     let mute = Mute()
     let media = Media()
-    var recording = false
+    var recording = false { didSet { syncTapState() } }
+    var keyTap: KeyTap?
     var pressedAt: Date?
     var window: AppWindow?
     var main: MainWindow?
@@ -180,6 +349,7 @@ func startKeyTap(_ handler: @escaping (Int, Int, Bool, Bool) -> Bool) -> Bool {
                            defaultShortcut: Shortcut(key: kVK_Space, mods: cmdKey | optionKey),
                            defaultCancel: Shortcut(key: kVK_Escape, mods: cmdKey), above: chooserRows(), extra: settingsRows(),
                            showsAtLaunch: false, release: { [weak self] in self?.released() }) { [weak self] in self?.pressed() }
+        window?.onStateChange = { [weak self] in self?.syncTapState() }
         if let content = window?.panel.contentView {
             let drop = WindowDrop(frame: content.bounds)
             drop.autoresizingMask = [.width, .height]
@@ -251,53 +421,52 @@ func startKeyTap(_ handler: @escaping (Int, Int, Bool, Bool) -> Bool) -> Bool {
         }
     }
 
+    private var currentTapState: KeyTapState? {
+        guard let window else { return nil }
+        return KeyTapState(
+            shortcut: window.shortcut,
+            cancelKey: window.cancelKey,
+            isRecording: recording,
+            capturingShortcut: window.recording && window.panel.isKeyWindow
+        )
+    }
+
+    func syncTapState() {
+        guard let state = currentTapState else { return }
+        keyTap?.update(state: state)
+    }
+
     // Accessibility can be granted at any moment after launch, and macOS tells nobody.
     func tryTap() {
         guard window?.tapOwnsKeys == false else { return }
         // The check comes first: asking for a tap without the grant can raise a dialog of its own.
-        let ok = AXIsProcessTrusted() && startKeyTap { [weak self] key, mods, down, repeated in
-            MainActor.assumeIsolated { self?.keyEvent(key, mods, down, repeated) ?? false }
-        }
-        if ok {
+        if AXIsProcessTrusted(), let state = currentTapState,
+           let tap = KeyTap(state: state, onAction: { [weak self] action in
+               MainActor.assumeIsolated { self?.handleTapAction(action) }
+           }) {
+            keyTap = tap
             window?.tapOwnsKeys = true
             window?.unregister()
             window?.refresh()
+            syncTapState()
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryTap() }
         }
     }
 
-    var swallowUp = -1
-
-    // Starting the microphone takes a while, and every key press on the Mac waits for a tap to return: a slow one
-    // delays typing everywhere and macOS can switch the tap off. So the work happens after the tap has answered.
-    func later(_ work: @escaping () -> Void) { DispatchQueue.main.async(execute: work) }
-
-    // True takes the key away from everyone else.
-    func keyEvent(_ key: Int, _ mods: Int, _ down: Bool, _ repeated: Bool) -> Bool {
-        guard let window else { return false }
-        if !down {
-            guard key == swallowUp else { return false }
-            swallowUp = -1
-            if key == window.shortcut.key { later { self.released() } }
-            return true
+    private func handleTapAction(_ action: KeyTapAction) {
+        switch action {
+        case .pressed:
+            pressed()
+        case .released:
+            released()
+        case .cancel:
+            cancel()
+        case .recorded(let key, let mods):
+            if window?.recording == true, window?.panel.isKeyWindow == true {
+                window?.recorded(key: key, mods: mods)
+            }
         }
-        if window.recording, window.panel.isKeyWindow {
-            window.recorded(key: key, mods: mods)
-            swallowUp = key
-            return true
-        }
-        if key == window.shortcut.key && mods == window.shortcut.mods {
-            if !repeated { later { self.pressed() } }
-            swallowUp = key
-            return true
-        }
-        if recording, let c = window.cancelKey, key == c.key && mods == c.mods {
-            later { self.cancel() }
-            swallowUp = key
-            return true
-        }
-        return false
     }
 
     func applicationShouldHandleReopen(_ a: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -306,6 +475,8 @@ func startKeyTap(_ handler: @escaping (Int, Int, Bool, Bool) -> Bool) -> Bool {
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        keyTap?.stop()
+        keyTap = nil
         if recording || stopping { _ = recorder.stop(); soundBack() }
         control.stop()
         download?.cancel()
