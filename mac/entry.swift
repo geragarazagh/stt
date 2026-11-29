@@ -214,13 +214,26 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
-    private let core: Core
+    // Subclass Thread instead of Thread { ... }: Foundation's NSThread.init(block:) retains an __NSMallocBlock__
+    // that `leaks` flags as a 64-byte root leak while the tap thread stays parked in CFRunLoopRun().
+    private final class TapThread: Thread {
+        private let core: Core
+        private var ready: DispatchSemaphore?
 
-    init?(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
-        let core = Core(state: state, onAction: onAction)
-        self.core = core
-        let ready = DispatchSemaphore(value: 0)
-        let thread = Thread {
+        init(core: Core, ready: DispatchSemaphore) {
+            self.core = core
+            self.ready = ready
+            super.init()
+            name = "com.geragaraza.stt.keytap"
+            qualityOfService = .userInteractive
+        }
+
+        private func signalReady() {
+            ready?.signal()
+            ready = nil
+        }
+
+        override func main() {
             let rl = CFRunLoopGetCurrent()
             let mask = CGEventMask(1 << CGEventType.keyDown.rawValue) | CGEventMask(1 << CGEventType.keyUp.rawValue)
             let userInfo = Unmanaged.passUnretained(core).toOpaque()
@@ -235,7 +248,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 },
                 userInfo: userInfo
             ), let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
-                ready.signal()
+                signalReady()
                 return
             }
 
@@ -251,13 +264,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
             if alreadyStopped {
                 CFMachPortInvalidate(port)
-                ready.signal()
+                signalReady()
                 return
             }
 
             CFRunLoopAddSource(rl, source, .commonModes)
             CGEvent.tapEnable(tap: port, enable: true)
-            ready.signal()
+            signalReady()
 
             CFRunLoopRun()
 
@@ -279,8 +292,15 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 CFMachPortInvalidate(p)
             }
         }
-        thread.name = "com.geragaraza.stt.keytap"
-        thread.qualityOfService = .userInteractive
+    }
+
+    private let core: Core
+
+    init?(state: KeyTapState, onAction: @escaping @Sendable (KeyTapAction) -> Void) {
+        let core = Core(state: state, onAction: onAction)
+        self.core = core
+        let ready = DispatchSemaphore(value: 0)
+        let thread = TapThread(core: core, ready: ready)
         thread.start()
         ready.wait()
         core.lock.lock()
