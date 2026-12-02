@@ -72,6 +72,10 @@ final class STTWindow: NSWindow {
     var closed: () -> Void = {}
     // Audio or video dropped anywhere on the window is transcribed to a .txt beside it, as a drop on Settings does.
     let drop = WindowDrop(frame: .zero)
+    // The minimum this class enforces. window.minSize alone does not hold: NSHostingController resets it (and
+    // contentMinSize) to zero once the window is shown, even with sizingOptions = [] (measured 2026-12-02: 660 x 440
+    // set, 0 x 0 after orderFront; the window could be dragged down to its traffic lights). windowWillResize clamps.
+    var minimum = MainWindow.baseMinSize
 
     // Content minimum: content list (240) + detail (340) + enough width over detail so Share, Delete and the toolbar
     // search field stay unfolded at minimum, while still fitting a half-screen tile on a 13" MacBook Air (1440 pt).
@@ -98,7 +102,7 @@ final class STTWindow: NSWindow {
         window.delegate = self
         applyMinimum()
         if !window.setFrameUsingName("STT") {
-            window.setFrame(Self.firstFrame(on: window.screen ?? NSScreen.main, minimum: window.minSize), display: false)
+            window.setFrame(Self.firstFrame(on: window.screen ?? NSScreen.main, minimum: minimum), display: false)
         }
         fitOnScreen()
         window.setFrameAutosaveName("STT")
@@ -115,6 +119,9 @@ final class STTWindow: NSWindow {
 
     func windowWillClose(_ n: Notification) { closed() }
     func windowDidChangeScreen(_ n: Notification) { applyMinimum() }
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        NSSize(width: max(frameSize.width, minimum.width), height: max(frameSize.height, minimum.height))
+    }
 
     /// Minimum size derived from content + toolbar needs, clamped to the active screen's visible area so smaller
     /// displays (13" Air, 1024x768) never get a minimum larger than the screen.
@@ -125,6 +132,7 @@ final class STTWindow: NSWindow {
             width: max(320, min(Self.baseMinSize.width, v.width.rounded(.down))),
             height: max(240, min(Self.baseMinSize.height, v.height.rounded(.down)))
         )
+        minimum = next
         if window.minSize != next { window.minSize = next }
         if window.frame.width < next.width - 0.5 || window.frame.height < next.height - 0.5 { fitOnScreen() }
     }
@@ -133,12 +141,12 @@ final class STTWindow: NSWindow {
     func fitOnScreen() {
         guard let screen = window.screen ?? NSScreen.main else { return }
         if screen.frame.contains(window.frame)
-            && window.frame.width >= window.minSize.width - 0.5
-            && window.frame.height >= window.minSize.height - 0.5 { return }
+            && window.frame.width >= minimum.width - 0.5
+            && window.frame.height >= minimum.height - 0.5 { return }
         let v = screen.visibleFrame
         var f = window.frame
-        f.size.width = min(max(f.width, window.minSize.width), max(v.width, window.minSize.width))
-        f.size.height = min(max(f.height, window.minSize.height), max(v.height, window.minSize.height))
+        f.size.width = min(max(f.width, minimum.width), max(v.width, minimum.width))
+        f.size.height = min(max(f.height, minimum.height), max(v.height, minimum.height))
         f.origin.x = min(max(f.minX, v.minX), max(v.maxX - f.width, v.minX))
         f.origin.y = min(max(f.minY, v.minY), max(v.maxY - f.height, v.minY))
         if f != window.frame { window.setFrame(f, display: window.isVisible) }
