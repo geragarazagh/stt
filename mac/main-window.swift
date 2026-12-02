@@ -31,6 +31,7 @@ import SwiftUI
     @Published var busy: Set<NSManagedObjectID> = []   // transcribing again
     @Published var keep: Keep = History.shared.keep
     @Published var demoSelection = 0   // the test copy's shots only (app-menu.swift, demo())
+    @Published var windowWidth: CGFloat = 0   // the window's own width (MainWindow), which decides a narrow window
     var demoAsk = false
 
     var record: () -> Void = {}
@@ -76,11 +77,16 @@ final class STTWindow: NSWindow {
     // contentMinSize) to zero once the window is shown, even with sizingOptions = [] (measured 2026-12-02: 660 x 440
     // set, 0 x 0 after orderFront; the window could be dragged down to its traffic lights). windowWillResize clamps.
     var minimum = MainWindow.baseMinSize
+    var resizeObserver: NSObjectProtocol?   // the window lives as long as the app; kept so it is owned
 
     // Content minimum: content list (240) + detail (340) + enough width over detail so Share, Delete and the toolbar
     // search field stay unfolded at minimum, while still fitting a half-screen tile on a 13" MacBook Air (1440 pt).
     // Height fits the expanded RecordBar + list rows and the Detail editor + PlayerBar with no extra scroll bars.
     static let baseMinSize = NSSize(width: 660, height: 440)
+    // From this width the folders stand beside the list without folding the toolbar (the three columns' minimums, 200 + 240 + 340); below it they lay over the list
+    // (ShelfView, «A narrow window»). Measured on the test copy 2026-12-02. macOS 13 (no toolbar, folders always
+    // beside) takes it as its minimum.
+    static let tileWidth: CGFloat = 780
     static let maxDefaultSize = NSSize(width: 1120, height: 760)
 
     override init() {
@@ -100,6 +106,11 @@ final class STTWindow: NSWindow {
         drop.autoresizingMask = [.width, .height]
         host.view.addSubview(drop)
         window.delegate = self
+        // The width that decides a narrow window (ShelfView). A notification, not windowDidResize: that delegate call never
+        // came (measured 2026-12-02, an Accessibility resize and a drag alike), while windowWillResize does.
+        resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let w = self?.window.frame.width { Shelf.shared.windowWidth = w } }
+        }
         applyMinimum()
         if !window.setFrameUsingName("STT") {
             window.setFrame(Self.firstFrame(on: window.screen ?? NSScreen.main, minimum: minimum), display: false)
@@ -112,6 +123,7 @@ final class STTWindow: NSWindow {
         Shelf.shared.reload()
         applyMinimum()
         fitOnScreen()
+        Shelf.shared.windowWidth = window.frame.width
         NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -128,8 +140,10 @@ final class STTWindow: NSWindow {
     func applyMinimum() {
         let v = (window.screen ?? NSScreen.main)?.visibleFrame.size
             ?? NSSize(width: Self.baseMinSize.width, height: Self.baseMinSize.height)
+        var base = Self.baseMinSize.width
+        if #unavailable(macOS 14) { base = Self.tileWidth }
         let next = NSSize(
-            width: max(320, min(Self.baseMinSize.width, v.width.rounded(.down))),
+            width: max(320, min(base, v.width.rounded(.down))),
             height: max(240, min(Self.baseMinSize.height, v.height.rounded(.down)))
         )
         minimum = next
@@ -194,14 +208,40 @@ struct ShelfView: View {
         if inTrash { erasing = ids } else { shelf.delete(ids); selection.subtract(ids) }
     }
 
+    // A narrow window, as Voice Memos (a Catalyst split view) does it, measured 2026-12-02 on his Mac: below the width
+    // where the folders fit beside the list and the open recording, the sidebar button lays the folders over the list
+    // instead (220 pt, the rest dimmed, a click on it closes them), and the toolbar never folds; narrowing a window with
+    // the folders beside the list hides them. Before, the folders squeezed the columns, the toolbar folded into «»» and
+    // the sidebar button itself went into it, so the folders could not be hidden again (his screen recording that day).
+    // macOS 13 has no toolbar here: the folders always stand beside the list and the window's minimum keeps room for them.
+    @State private var overlay = false
+    static let overlayWidth: CGFloat = 220
+    var narrow: Bool {
+        guard #available(macOS 14, *) else { return false }
+        // The window's width, not the view's: a GeometryReader over the split view read under 780 in a 780 window.
+        return shelf.windowWidth > 0 && shelf.windowWidth < MainWindow.tileWidth
+    }
+    var columnsBinding: Binding<NavigationSplitViewVisibility> {
+        Binding(get: { columns }, set: { v in
+            // The sidebar button asks for all three columns; in a narrow window it opens or closes the layer instead.
+            if narrow && v != .doubleColumn && v != .detailOnly { setOverlay(!overlay) } else { columns = v }
+        })
+    }
+    func setOverlay(_ on: Bool) { withAnimation(.easeInOut(duration: 0.25)) { overlay = on } }
+
+    var folders: some View {
+        List(selection: Binding(get: { shelf.folder }, set: { if let f = $0 { if f != shelf.folder { shelf.folder = f; selection = [] }; if overlay { setOverlay(false) } } })) {
+            Label { HStack { Text(L("All Recordings")); Spacer(); Text("\(shelf.items.count)").foregroundStyle(.secondary) } }
+                icon: { Image(systemName: "waveform") }.tag(Shelf.Folder.all)
+            Label { HStack { Text(L("Recently Deleted")); Spacer(); Text("\(shelf.trash.count)").foregroundStyle(.secondary) } }
+                icon: { Image(systemName: "trash") }.tag(Shelf.Folder.deleted)
+        }
+        .listStyle(.sidebar)
+    }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            List(selection: Binding(get: { shelf.folder }, set: { if let f = $0 { shelf.folder = f; selection = [] } })) {
-                Label { HStack { Text(L("All Recordings")); Spacer(); Text("\(shelf.items.count)").foregroundStyle(.secondary) } }
-                    icon: { Image(systemName: "waveform") }.tag(Shelf.Folder.all)
-                Label { HStack { Text(L("Recently Deleted")); Spacer(); Text("\(shelf.trash.count)").foregroundStyle(.secondary) } }
-                    icon: { Image(systemName: "trash") }.tag(Shelf.Folder.deleted)
-            }
+        NavigationSplitView(columnVisibility: columnsBinding) {
+            folders
             .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 280)   // «Недавно удаленные» and its count whole
         } content: {
             VStack(spacing: 0) {
@@ -284,6 +324,26 @@ struct ShelfView: View {
             }
             // The player's three buttons, its times and the model's name in one row need this much.
             .navigationSplitViewColumnWidth(min: 340, ideal: 480)
+        }
+        .overlay(alignment: .leading) {
+            if overlay {
+                ZStack(alignment: .leading) {
+                    // Voice Memos' dimming: its #1e1e1e content goes to #101010 (black at 47 %); the toolbar stays.
+                    Color.black.opacity(0.47).contentShape(Rectangle()).onTapGesture { setOverlay(false) }
+                        .transition(.opacity)
+                    folders
+                        .modifier(NoListBackground())
+                        .padding(.top, 8)
+                        .frame(width: Self.overlayWidth)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(SidebarMaterial().ignoresSafeArea(edges: .top))
+                        .transition(.move(edge: .leading))
+                }
+            }
+        }
+        .onChange(of: narrow) { n in
+            if n { if columns == .all { columns = .doubleColumn } }
+            else if overlay { overlay = false; columns = .all }   // widened with the folders open: they stay, beside the list
         }
         .modifier(SearchInToolbar(text: $search))
         .toolbar {
@@ -568,6 +628,21 @@ struct Wave: View {
                 }
             }
         }
+    }
+}
+
+// The folders laid over the list: the window's own sidebar material, as Voice Memos' layer.
+struct SidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView(); v.material = .sidebar; v.blendingMode = .withinWindow; v.state = .followsWindowActiveState
+        return v
+    }
+    func updateNSView(_ v: NSVisualEffectView, context: Context) {}
+}
+
+struct NoListBackground: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) { content.scrollContentBackground(.hidden) } else { content }
     }
 }
 
