@@ -2,6 +2,8 @@
 
 Offline macOS speech-to-text app in plain Swift (AppKit, SwiftUI, Core Data, `transcribe.cpp`). No Xcode project; `./build` compiles everything directly with `swiftc`.
 
+A windowless edition with the same function, every setting and history action a `stt-cli` command and silent updates, is a separate repo (geragarazagh/stt-cli, a copy of this source with the windows cut out); a fix in `shared/` or in the recorder, key tap or delivery of `mac/entry.swift` goes into both.
+
 ## Architecture
 
 - `shared/engine.swift` — Silero VAD + `transcribe.cpp` inference, Whisper prompt token budgeting, stall/garbage re-decode, subtitle-credit & filler filters, `printable()`.

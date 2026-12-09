@@ -18,6 +18,8 @@ stt-cli --help
 /Applications/STT.app/Contents/MacOS/STT --help
 ```
 
+If `stt-cli --help` lists `status`, `model` and `login`, it is STT's CLI edition (no window, github.com/geragarazagh/stt-cli, its own skill `stt-cli`): the commands below answer the same, and its other commands replace this app's windows.
+
 If neither exists, tell the user how to install it (`brew install geragarazagh/tap/stt`) and stop. Never invent a transcript.
 
 ## Common tasks
