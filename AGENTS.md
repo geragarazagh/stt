@@ -2,7 +2,7 @@
 
 Offline macOS speech-to-text app in plain Swift (AppKit, SwiftUI, Core Data, `transcribe.cpp`). No Xcode project; `./build` compiles everything directly with `swiftc`.
 
-A windowless edition with the same function, every setting and history action a `stt-cli` command and silent updates, is a separate repo (geragarazagh/stt-cli, a copy of this source with the windows cut out); a fix in `shared/` or in the recorder, key tap or delivery of `mac/entry.swift` goes into both.
+A windowless edition with the same function, every setting and history action a `stt-cli` command and silent updates, is a separate repo (geragarazagh/stt-cli, a copy of this source with the windows cut out); a fix in `shared/`, `mac/call.swift`, `mac/media.swift` or in the recorder, key tap or delivery of `mac/entry.swift` goes into both.
 
 ## Architecture
 
@@ -12,7 +12,8 @@ A windowless edition with the same function, every setting and history action a 
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.
 - `shared/models.swift` — pinned GGUF models (Whisper, Parakeet; retired ones deleted at launch) with SHA-256 and Hugging Face revision hashes.
 - `shared/intents.swift` — Shortcuts App Intents (`Record`, `Start`, `Stop`, `Transcribe File`).
-- `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
+- `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`; restarted when a call reconfigures the microphone), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
+- `mac/call.swift` — calls: `inCall()` (another process using the microphone and output at once, macOS 14.2+), `SystemAudio` (a Core Audio process tap of all output except STT, «System Audio Recording Only»), mixed with the microphone; no voice processing in STT, and in a call STT neither mutes nor pauses anything.
 - `mac/cli.swift` — `stt-cli` CLI entry point + `Control` per-user `0600` Unix socket (`$TMPDIR/<bundle-id>.sock`) with `LOCAL_PEERTOKEN` designated-requirement verification and 1 s read deadline (`readSocket`).
 - `mac/main-window.swift`, `mac/window.swift`, `mac/dictionary-window.swift`, `mac/files.swift` — History, Settings, Dictionary, and Files windows.
 - `mac/icon.swift` — procedural 11-bar waveform icon generator.
