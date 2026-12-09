@@ -15,3 +15,5 @@ brew install geragarazagh/tap/stt
 ```
 
 Or download [`STT.dmg`](https://github.com/geragarazagh/stt/releases/latest/download/STT.dmg).
+
+With no window, set from the command line: [STT CLI](https://github.com/geragarazagh/stt-cli).
