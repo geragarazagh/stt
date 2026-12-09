@@ -2,7 +2,7 @@
 name: stt
 description: "Transcribes audio or video files offline, toggles dictation, maintains the user's speech-to-text dictionary, and reads dictation history using STT for Mac (stt-cli). Use when transcribing local media, fixing recurring dictation mishearings, searching past dictations, or customizing STT."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with STT installed (brew install geragarazagh/tap/stt or /Applications/STT.app)."
+compatibility: "Apple silicon Mac with STT installed (brew install geragarazagh/tap/stt or /Applications/STT.app)."
 ---
 
 # STT
