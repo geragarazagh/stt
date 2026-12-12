@@ -4,7 +4,7 @@
 // his choice 2026-11-11, as Voice Memos). Today's small window became the Settings window (⌘,). One logic with the iPhone app: the same
 // shelf, the same actions (copy, share, transcribe again, show in Finder, delete), the same words.
 // - Selection is the system's own, as in Finder and Voice Memos: ⌘A, Shift for a range, ⌘-click one by one; ⌫ moves
-//   to Recently Deleted (nothing asked, nothing lost yet), there it deletes for ever after one question; ⌘C copies the selected texts; right-click acts on the selection.
+//   to Recently Deleted (nothing asked, nothing lost yet), there it deletes forever after one question; ⌘C copies the selected texts; right-click acts on the selection.
 // - Search filters by the text.
 // - While the window is open STT is a normal app (Dock icon, menu bar: Settings under ⌘,), as a window one works in should
 //   be (rules.md, section 3); closed, it goes back to the background with the hot key, as before.
