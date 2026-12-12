@@ -11,7 +11,7 @@
 //   stt-cli --list-words [--json]                prints every word in the dictionary
 //   stt-cli --list-pairs [--json]                prints every replacement pair (heard<Tab>written)
 //   stt-cli --history [N] [--search Q] [--json]  prints recent dictations from History.sqlite
-//   stt-cli --status [--json]                    prints active model, language, running state, dictionary and history counts
+//   stt-cli --status [--json]                    prints the active model, language, running state, dictionary and history counts
 //   stt-cli --version                            prints app name and version
 //
 // Why stt-cli and not stt: a plain `stt` is taken on many Macs by speech tools of its own (the author's own Mac among them),
@@ -105,8 +105,8 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
            \(cliName) --list-words [--json]                        prints every word in the dictionary
            \(cliName) --list-pairs [--json]                        prints every replacement pair (heard<Tab>written)
            \(cliName) --history [N] [--search QUERY] [--json]      prints recent dictations (default 20)
-           \(cliName) --status [--json]                            prints active model, language, running state and counts
-           \(cliName) --version                                    prints app version
+           \(cliName) --status [--json]                            prints the active model, language, running state and counts
+           \(cliName) --version                                    prints the app version
     """
     // Which mode, if any; the app itself (no arguments, or its own --login, --background, --pasteboard) goes on.
     var run: (() -> Never)?
