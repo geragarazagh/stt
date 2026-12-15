@@ -97,8 +97,10 @@ extension App {
         engine.queue.async {
             let result = Result { () -> String in
                 let pcm = try readMedia(u)
-                if m.id != back.id { try engine.load(path: m.path.path) }
+                // Before the load, not after: a load that throws has already let the model in use go (Engine.load), so
+                // the one in use comes back whether the other one loaded or not.
                 defer { if m.id != back.id { try? engine.load(path: back.path.path) } }
+                if m.id != back.id { try engine.load(path: m.path.path) }
                 return try engine.transcribe(pcm)
             }
             DispatchQueue.main.async {
