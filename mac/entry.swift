@@ -1324,7 +1324,11 @@ private func create(_ folder: Int32, _ name: String, _ body: String) throws {
     var done = 0
     while done < bytes.count {
         let w = bytes[done...].withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
-        guard w > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard w > 0 else {
+            let e = errno
+            unlinkat(folder, name, 0)   // a cut-off file would pass for the whole text; it is on the clipboard instead
+            throw POSIXError(POSIXErrorCode(rawValue: e) ?? .EIO)
+        }
         done += w
     }
 }
