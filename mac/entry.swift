@@ -568,6 +568,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         control.stop()
         download?.cancel()
         for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        // A file being transcribed stops at its next piece: the sync below would otherwise wait for the whole file.
+        fileJob?.stop()
         engine.queue.sync { engine.release() }
     }
 
