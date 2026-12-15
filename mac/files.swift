@@ -254,7 +254,7 @@ final class WindowDrop: NSView {
     }
 
     // Nothing is brought forward by itself: the .txt appears beside its file in Finder anyway, and its name here shows it.
-    func showDone(_ written: [URL]) {
+    func showDone(_ written: [URL], copied: Bool) {
         idle = true
         self.written = written
         clear()
@@ -268,7 +268,7 @@ final class WindowDrop: NSView {
         (reveal.cell as? NSButtonCell)?.lineBreakMode = .byTruncatingMiddle
         reveal.frame.origin.x = (300 - reveal.frame.width) / 2
         place(reveal, 79)
-        detail.stringValue = L("The text is also on the clipboard"); place(detail, 59)
+        if copied { detail.stringValue = L("The text is also on the clipboard"); place(detail, 59) }
         place(choose, 17)
     }
 

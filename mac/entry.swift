@@ -1170,12 +1170,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         fileJob = nil; fileQueue = []; fileCount = 0
         // The clipboard gets the text even when the .txt could not be written, so nothing is lost; with Copy Text off only
         // then.
-        if !texts.isEmpty && (isOn("copyText", true) || written.count < texts.count) {
+        let copied = !texts.isEmpty && (isOn("copyText", true) || written.count < texts.count)
+        if copied {
             pasteboard.clearContents()
             pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string)
         }
         if !written.isEmpty {
-            files.showDone(written)
+            files.showDone(written, copied: copied)
         } else {
             files.showIdle()
         }
