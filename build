@@ -1,7 +1,6 @@
 #!/bin/zsh
 # Builds STT.app in this folder from shared/ and mac/.
-# Works with Xcode Command Line Tools alone for ad-hoc local builds; full Xcode in /Applications is used for
-# Shortcuts metadata and Icon Composer (required for Developer ID signed releases).
+# Needs full Xcode in /Applications: SwiftUI's macros, Shortcuts metadata and Icon Composer (the check below says why).
 set -e
 cd "${0:A:h}"
 # It changes per release, not per build.

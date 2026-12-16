@@ -11,11 +11,11 @@ A windowless edition with the same function, every setting and history action a 
 - `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`, `historyKeep`).
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.
 - `shared/models.swift` — pinned GGUF models (Whisper, Parakeet; retired ones deleted at launch) with SHA-256 and Hugging Face revision hashes.
-- `shared/intents.swift` — Shortcuts App Intents (`Record`, `Start`, `Stop`, `Transcribe File`).
+- `shared/intents.swift` — Shortcuts App Intents (Record, Start Recording, Stop Recording, Transcribe File).
 - `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`; restarted when a call reconfigures the microphone), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
 - `mac/call.swift` — calls: `inCall()` (another process using the microphone and output at once, macOS 14.2+), `SystemAudio` (a Core Audio process tap of all output except STT, «System Audio Recording Only»), mixed with the microphone; no voice processing in STT, and in a call STT neither mutes nor pauses anything.
 - `mac/order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when Pixlift records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is Pixlift's `order.swift`, in both repos of each: change all four.
-- `mac/cli.swift` — `stt-cli` CLI entry point + `Control` per-user `0600` Unix socket (`$TMPDIR/<bundle-id>.sock`) with `LOCAL_PEERTOKEN` designated-requirement verification and 1 s read deadline (`readSocket`).
+- `mac/cli.swift` — `stt-cli` CLI entry point + `Control` per-user `0600` Unix socket (`<bundle-id>.sock` in the user's Darwin temp folder, from `confstr`, not `$TMPDIR`) with `LOCAL_PEERTOKEN` designated-requirement verification and 1 s read deadline (`readSocket`).
 - `mac/main-window.swift`, `mac/window.swift`, `mac/dictionary-window.swift`, `mac/files.swift` — History, Settings, Dictionary, and Files windows.
 - `mac/icon.swift` — procedural 11-bar waveform icon generator.
 
@@ -24,13 +24,13 @@ A windowless edition with the same function, every setting and history action a 
 - `./build` — builds ad-hoc signed `STT.app` (Apple Silicon, `-target arm64-apple-macos13.0`). Needs full Xcode in `/Applications/Xcode.app` (or `XCODE_CONTENTS`): the SwiftUI windows use macros whose plugin ships only with Xcode, so Command Line Tools alone cannot build STT.
 - `TEST=1 ./build` — builds isolated `STT Test.app` (`com.geragaraza.stt.test`) with its own defaults, socket, and history folder. Always delete `STT Test.app` before running a release script.
 - `tests/socket-deadline` — unit test for `readSocket` total-deadline enforcement (needs no app).
-- `tests/synced-dictionary` — unit test for `Store.valid` / `Words.problem` validation.
+- `tests/synced-dictionary` — unit test for `Store.valid` / `Words.problem` validation (after `./build`, which fetches the engine).
 - `tests/dictionary-command "STT Test.app"` — end-to-end CLI test against a running test copy.
 
 ## Invariants
 
-- **Security**: every CLI mode checks `answersForItself()` (`responsibility_get_pid_responsible_for_pid`) and refuses execution when launched as its own responsible app/launchd job. Live dictionary edits and `--toggle` go over the `0600` Unix socket verified by `LOCAL_PEERTOKEN`. Every string returned to stdout/pasteboard passes `printable()`.
-- **Offline**: zero network calls except user-confirmed model downloads (SHA-256 verified) and Sparkle update checks.
+- **Security**: every CLI mode but `--help` and `--version` checks `answersForItself()` (`responsibility_get_pid_responsible_for_pid`) and refuses execution when launched as its own responsible app/launchd job. Live dictionary edits and `--toggle` go over the `0600` Unix socket verified by `LOCAL_PEERTOKEN`. Every string returned to stdout/pasteboard passes `printable()`.
+- **Offline**: zero network calls except user-confirmed model downloads (SHA-256 verified), Sparkle and, in signed builds, iCloud key-value sync of the synced settings.
 - **Vendor integrity**: `./build` verifies `treesha` of `vendor/CTranscribe.framework` and `vendor/Sparkle.framework` on every build.
 - **English-only UI**: `CFBundleLocalizations = [en]`; `L()` returns its English key.
 - **Customizing locally**: edit source, run `./build`, replace `/Applications/STT.app`. Note: changing from Developer ID to an ad-hoc signature makes macOS re-ask Microphone and Accessibility permissions (`tccutil reset All com.geragaraza.stt` if stuck).

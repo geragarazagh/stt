@@ -34,12 +34,12 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
    stt-cli --status
    stt-cli --status --json
    ```
-3. **Maintain the dictionary** (edits sync across Macs via iCloud and reload live; requires STT running — start silently with `open -g -a STT --args --background` if needed):
+3. **Maintain the dictionary** (edits reload live and, in the released app, sync across Macs via iCloud; requires STT running — start silently with `open -g -a STT --args --background` if needed; with no model chosen its window opens):
    ```sh
    stt-cli --list-words
    stt-cli --list-pairs
    stt-cli --add-word "Cloudflare"
-   stt-cli --add-pair "клаудфлер" "Cloudflare"
+   stt-cli --add-pair "вордпресс" "WordPress"
    stt-cli --remove-word "OldTerm"
    stt-cli --remove-pair "oldheard"
    ```
