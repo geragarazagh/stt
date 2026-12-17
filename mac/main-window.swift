@@ -203,7 +203,9 @@ struct ShelfView: View {
     var picked: [Recording] { shelf.shown.filter { selection.contains($0.objectID) } }
 
     // ⌫, the trash button and Delete: to Recently Deleted at once; there, for ever after one question.
-    func remove(_ ids: Set<NSManagedObjectID>) {
+    // Only what the list shows: a selection made before a search keeps the rows the search hides, and Delete erased them.
+    func remove(_ selected: Set<NSManagedObjectID>) {
+        let ids = selected.intersection(shown.map(\.objectID))
         guard !ids.isEmpty else { return }
         if inTrash { erasing = ids } else { shelf.delete(ids); selection.subtract(ids) }
     }

@@ -27,6 +27,7 @@ MainActor.assumeIsolated { check("pair with C1 written", Store.valid([["x", "a\u
 MainActor.assumeIsolated { check("pair with LRM heard", Store.valid([["a\u{200E}b", "x"]], "replacements"), false) }
 MainActor.assumeIsolated { check("pair of three", Store.valid([["a", "b", "c"]], "replacements"), false) }
 MainActor.assumeIsolated { check("2001 words", Store.valid(Array(repeating: "a", count: 2001), "words"), false) }
+MainActor.assumeIsolated { check("pasted marks and controls, tidied", Store.valid(Words.clean(["\u{202B}сло\u{9B}во\u{202C}", String(repeating: "🇺🇦", count: 150), "a\nb"]), "words"), true) }
 print("\(fails) failed"); exit(fails > 0 ? 1 : 0)
 
 SWIFT

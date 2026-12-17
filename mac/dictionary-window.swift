@@ -279,11 +279,11 @@ import AppKit
     }
 
     func saveRows() {
-        let mine = rows.map { ($0[0].trimmingCharacters(in: .whitespaces), $0[1].trimmingCharacters(in: .whitespaces)) }
+        let mine = rows.map { (Words.tidy($0[0]), Words.tidy($0[1])) }
             .filter { !$0.0.isEmpty && !$0.1.isEmpty }
         let known = shownHeard.union(mine.map { $0.0.lowercased() })
         Words.replacements = mine + Words.replacements.filter { !known.contains($0.heard.lowercased()) }
-        shownHeard = Set(rows.map { $0[0].trimmingCharacters(in: .whitespaces).lowercased() })
+        shownHeard = Set(rows.map { Words.tidy($0[0]).lowercased() })
         refresh()
     }
 

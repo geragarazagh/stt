@@ -1167,6 +1167,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     private func filesDone() {
         let stopped = fileJob?.goOn == false
+        // Files dropped after Cancel, while the stopped job was still ending, are a new job: they were thrown away with it.
+        if stopped, !fileQueue.isEmpty {
+            fileJob = nil; fileCount = fileQueue.count; written = []; texts = []; failures = []
+            return nextFile(FileJob())
+        }
         fileJob = nil; fileQueue = []; fileCount = 0
         // The clipboard gets the text even when the .txt could not be written, so nothing is lost; with Copy Text off only
         // then.
