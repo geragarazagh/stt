@@ -185,7 +185,7 @@ final class AppIconView: NSImageView {
         if first { d.set(true, forKey: "launched") }
         wantedAtLaunch = first || !registered || !CommandLine.arguments.contains("--background")
         if wantedAtLaunch && showsAtLaunch { show() }
-        if !registered { startRecording(); status.stringValue = L("This shortcut can’t be used") }
+        captureWhenShown = !registered
     }
 
     // MARK: window
@@ -213,6 +213,8 @@ final class AppIconView: NSImageView {
         }
 
         let icon = AppIconView(frame: NSRect(x: (W - 64) / 2, y: 216 + top + lift, width: 64, height: 64))
+        icon.setAccessibilityElement(false)
+        panel.title = name; panel.titleVisibility = .hidden   // for VoiceOver and Mission Control; the name stands in the window
         v.addSubview(icon)
         _ = text(name, .boldSystemFont(ofSize: 15), .labelColor, NSRect(x: M, y: 190 + top + lift, width: W - 2 * M, height: 20), .center)
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -260,6 +262,7 @@ final class AppIconView: NSImageView {
             b.isBordered = false
             b.attributedTitle = NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.linkColor])
             b.toolTip = url
+            b.setAccessibilityRole(.link)
             b.refusesFirstResponder = true
             b.sizeToFit()
             b.frame.origin = NSPoint(x: x, y: 20)
@@ -277,8 +280,22 @@ final class AppIconView: NSImageView {
         v.addSubview(quit)
     }
 
+    // With macOS's Keyboard navigation on, Tab goes through every control: without it a first launch, which shows only this
+    // window and no menu bar, could not be finished from the keyboard. Off, the look stays as it was: no focus ring.
+    static func keyboard(_ panel: NSPanel) {
+        func each(_ v: NSView) { if let c = v as? NSControl, !(c is NSTextField) { c.refusesFirstResponder = !NSApp.isFullKeyboardAccessEnabled }; v.subviews.forEach(each) }
+        panel.contentView.map(each)
+        panel.recalculateKeyViewLoop()
+    }
+
+    // The key could not be registered at launch: the window asks for another, but only once it is seen, or the first key
+    // pressed there later became the recording key.
+    private var captureWhenShown = false
+
     func show() {
         refresh()
+        Self.keyboard(panel)
+        if captureWhenShown { captureWhenShown = false; startRecording(); status.stringValue = L("This shortcut can’t be used") }
         if !panel.isVisible { panel.center() }
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -289,7 +306,11 @@ final class AppIconView: NSImageView {
     func refresh() {
         keyButton.title = hotKey == nil && !tapOwnsKeys ? L("None") : title(shortcut)
         keyButton.state = .off
-        if let cancelKey { cancelButton.title = title(cancelKey); cancelButton.state = .off }
+        keyButton.setAccessibilityLabel("\(cancelKey != nil ? L("Recording") : L("Shortcut")), \(keyButton.title)")
+        if let cancelKey {
+            cancelButton.title = title(cancelKey); cancelButton.state = .off
+            cancelButton.setAccessibilityLabel("\(L("Cancel Recording")), \(cancelButton.title)")
+        }
         status.stringValue = ""
         refreshLogin()
     }
@@ -311,7 +332,8 @@ final class AppIconView: NSImageView {
 
     func windowDidBecomeKey(_ n: Notification) { refreshLogin(); onStateChange?() }
     func windowDidResignKey(_ n: Notification) { cancelRecording(); onStateChange?() }
-    func windowWillClose(_ n: Notification) { cancelRecording(); onStateChange?() }
+    var closed: () -> Void = {}
+    func windowWillClose(_ n: Notification) { cancelRecording(); onStateChange?(); closed() }
 
     @objc func openLink(_ b: NSButton) {
         if let s = b.toolTip, let u = URL(string: s) { NSWorkspace.shared.open(u) }
@@ -394,8 +416,10 @@ final class AppIconView: NSImageView {
         let key = Int(e.keyCode)
 
         guard recording else {
-            if key == kVK_Escape && mods == 0 || key == kVK_ANSI_W && mods == cmdKey { panel.performClose(nil); return nil }
-            if key == kVK_ANSI_Q && mods == cmdKey { NSApp.terminate(nil); return nil }
+            // By the letter, not the place of the key: on a French keyboard ⌘A stands where Q does, and quit STT.
+            let letter = e.charactersIgnoringModifiers?.lowercased(), latin = letter?.first?.isASCII == true ? letter : keyName(key).lowercased()
+            if key == kVK_Escape && mods == 0 || latin == "w" && mods == cmdKey { panel.performClose(nil); return nil }
+            if latin == "q" && mods == cmdKey { NSApp.terminate(nil); return nil }
             return e
         }
         recorded(key: key, mods: mods)
@@ -409,6 +433,8 @@ final class AppIconView: NSImageView {
             status.stringValue = L("Needs ⌘, ⌥ or ⌃")
             return
         }
+        // STT pastes with it, and would hear its own press.
+        if mods == cmdKey, key == keyCode(of: "v") { status.stringValue = L("Already in use"); return }
         if recordingCancel {
             if new == shortcut { status.stringValue = L("Already in use"); return }
             cancelKey = new

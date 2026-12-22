@@ -15,6 +15,13 @@ import AVFoundation
 import CoreData
 import SwiftUI
 
+// Loudness of every 50 ms of the recording so far, 0...1. Apart from the shelf: it changes 20 times a second, and whoever
+// watched the shelf (the whole window, a search through a thousand texts with it) was built anew as often.
+@MainActor final class Meter: ObservableObject {
+    static let shared = Meter()
+    @Published var wave: [Float] = []
+}
+
 // What the window shows and what it asks the app to do.
 @MainActor final class Shelf: ObservableObject {
     static let shared = Shelf()
@@ -26,7 +33,6 @@ import SwiftUI
     @Published var phase: Phase = .idle
     @Published var started = Date()
     @Published var stopped: Date?
-    @Published var wave: [Float] = []            // loudness of every 50 ms of the recording so far, 0...1
     @Published var newest: NSManagedObjectID?    // selected and shown after a recording lands
     @Published var busy: Set<NSManagedObjectID> = []   // transcribing again
     @Published var keep: Keep = History.shared.keep
@@ -56,8 +62,13 @@ import SwiftUI
     }
     func erase(_ ids: Set<NSManagedObjectID>) { History.shared.erase(pick(ids)); reload() }
 
+    // As they were said, the oldest first: the list shows the newest on top, and thoughts copied from it came out backwards.
+    static func inOrder(_ rs: [Recording]) -> [String] {
+        rs.sorted { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }.compactMap(\.text).filter { !$0.isEmpty }
+    }
+
     func copy(_ ids: Set<NSManagedObjectID>) {
-        let texts = pick(ids).compactMap(\.text)
+        let texts = Shelf.inOrder(pick(ids))
         guard !texts.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(texts.joined(separator: "\n\n"), forType: .string)
@@ -235,7 +246,12 @@ struct ShelfView: View {
             if narrow && v != .doubleColumn && v != .detailOnly { setOverlay(!overlay) } else { columns = v }
         })
     }
-    func setOverlay(_ on: Bool) { withAnimation(.easeInOut(duration: 0.25)) { overlay = on } }
+    func setOverlay(_ on: Bool) {
+        withAnimation(.easeInOut(duration: 0.25)) { overlay = on }
+        foldersFocused = on; listFocused = !on   // the arrows and ⌫ went on to the recordings behind it
+    }
+    @FocusState private var foldersFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var folders: some View {
         List(selection: Binding(get: { shelf.folder }, set: { if let f = $0 { if f != shelf.folder { shelf.folder = f; selection = [] }; if overlay { setOverlay(false) } } })) {
@@ -267,6 +283,8 @@ struct ShelfView: View {
                               text: shelf.keep == .never ? "Recordings are not kept. History can be turned on in Settings."
                                                          : String(format: L("Recording: %@ or the record button. Every recording lands here as text."), shelf.hotKey()))
                     }
+                } else if shown.isEmpty {
+                    Empty(symbol: "magnifyingglass", title: "No Results", text: "")
                 } else {
                     // A new List for every change of which rows there are (a recording added, deleted, recovered, a
                     // search): on macOS 27 the List (an NSTableView) redraws wrongly after an insertion or a deletion,
@@ -288,7 +306,7 @@ struct ShelfView: View {
                         }
                         .onDeleteCommand { remove(selection) }
                         .onCopyCommand {
-                            picked.compactMap(\.text).isEmpty ? [] : [NSItemProvider(object: picked.compactMap(\.text).joined(separator: "\n\n") as NSString)]
+                            Shelf.inOrder(picked).isEmpty ? [] : [NSItemProvider(object: Shelf.inOrder(picked).joined(separator: "\n\n") as NSString)]
                         }
                         .id(shown.map(\.objectID))   // last, so the whole list with its focus and keys is the new one
                     }
@@ -318,7 +336,7 @@ struct ShelfView: View {
                     HStack {
                         if inTrash {
                             Button(L("Recover")) { shelf.recover(selection); selection = [] }
-                            Button(L("Delete Forever…")) { erasing = selection }
+                            Button(L("Delete Forever…")) { remove(selection) }
                         } else {
                             Button(L("Copy Texts")) { shelf.copy(selection) }
                             Button(L("Delete")) { remove(selection) }
@@ -340,12 +358,14 @@ struct ShelfView: View {
                     Color.black.opacity(0.47).contentShape(Rectangle()).onTapGesture { setOverlay(false) }
                         .transition(.opacity)
                     folders
+                        .focused($foldersFocused)
+                        .onExitCommand { setOverlay(false) }
                         .modifier(NoListBackground())
                         .padding(.top, 8)
                         .frame(width: Self.overlayWidth)
                         .frame(maxHeight: .infinity, alignment: .top)
                         .background(SidebarMaterial().ignoresSafeArea(edges: .top))
-                        .transition(.move(edge: .leading))
+                        .transition(still ? .opacity : .move(edge: .leading))
                 }
             }
         }
@@ -451,11 +471,11 @@ struct Row: View {
     var trash = false
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if r.notTranscribed { Text(L("Cancelled")).foregroundStyle(.secondary) } else { Text(r.text ?? "").lineLimit(2) }
+            if r.notTranscribed { Text(L("Not Transcribed")).foregroundStyle(.secondary) } else { Text(r.text ?? "").lineLimit(2) }
             HStack {
                 Text(trash ? daysLeft(r) : when(r.created ?? Date()))
                 Spacer()
-                if shelf.busy.contains(r.objectID) { ProgressView().controlSize(.small) }
+                if shelf.busy.contains(r.objectID) { ProgressView().controlSize(.small).accessibilityLabel(L("Transcribing…")) }
                 Text(length(r.duration)).monospacedDigit()
             }
             .font(.caption).foregroundStyle(.secondary)
@@ -483,6 +503,7 @@ struct Detail: View {
                 .padding(.horizontal, 18).padding(.top, 12)
             }
             TextEditor(text: $draft)
+                .accessibilityLabel(L("Text"))
                 .disabled(trash)
                 .font(.title3)
                 .scrollContentBackground(.hidden)
@@ -518,7 +539,9 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
         guard let p else { return }
         if p.isPlaying { p.pause(); playing = false; timer?.invalidate() }
         else {
-            p.play(); playing = true
+            guard p.play() else { return }
+            playing = true
+            timer?.invalidate()
             timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.time = self?.p?.currentTime ?? 0 }
         }
     }
@@ -564,6 +587,7 @@ struct PlayerBar: View {
 // cancel (to Recently Deleted, as the Cancel Recording key); while the text is made, the wave greys and a spinner turns.
 struct RecordBar: View {
     @EnvironmentObject var shelf: Shelf
+    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
         VStack(spacing: 8) {
             if shelf.phase != .idle {
@@ -577,7 +601,7 @@ struct RecordBar: View {
                     Spacer()
                     Image(systemName: "xmark.circle.fill").font(.title3).hidden()
                 }
-                Wave(levels: shelf.wave, started: shelf.started, stopped: shelf.stopped).frame(height: 36)
+                Wave(started: shelf.started, stopped: shelf.stopped).frame(height: 36).accessibilityHidden(true)
             }
             Button { shelf.record() } label: { Ring(phase: shelf.phase) }
                 .buttonStyle(.plain)
@@ -587,7 +611,7 @@ struct RecordBar: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .animation(.easeInOut(duration: 0.25), value: shelf.phase)
+        .animation(still ? nil : .easeInOut(duration: 0.25), value: shelf.phase)
     }
 }
 
@@ -616,14 +640,17 @@ struct Clock: View {
             let sep = Locale.current.decimalSeparator ?? "."
             Text(String(format: "%02d:%02d\(sep)%02d", cs / 6000, cs / 100 % 60, cs % 100))
                 .font(.system(size: 20, weight: .light).monospacedDigit())
+                .accessibilityAddTraits(.updatesFrequently)
         }
     }
 }
 
 // The recording so far, newest at the right edge, 50 ms a bar; red while recording, grey once stopped.
 struct Wave: View {
-    let levels: [Float], started: Date, stopped: Date?
+    @ObservedObject private var meter = Meter.shared
+    let started: Date, stopped: Date?
     var body: some View {
+        let levels = meter.wave
         TimelineView(.animation(minimumInterval: nil, paused: stopped != nil)) { t in
             Canvas { ctx, size in
                 let elapsed = (stopped ?? t.date).timeIntervalSince(started)
@@ -673,7 +700,7 @@ struct Empty<Extra: View>: View {
     }
     var body: some View {
         VStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(.tertiary).padding(.bottom, 4)
+            Image(systemName: symbol).font(.system(size: 30)).foregroundStyle(.tertiary).padding(.bottom, 4).accessibilityHidden(true)
             Text(L(title)).font(.headline)
             if !text.isEmpty { Text(L(text)).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center) }
             extra

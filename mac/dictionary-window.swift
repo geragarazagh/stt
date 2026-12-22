@@ -18,7 +18,7 @@ import AppKit
     // its whole state when an edit ends or it closes, and while a person types here a change made elsewhere is not shown
     // yet (reload, below). So a write keeps what was added elsewhere meanwhile: stored now, never shown here, and not typed
     // here either. What the person removed here was shown, so it stays removed.
-    var shownWords: [String] = [], shownHeard: Set<String> = []
+    var shownWords: [String] = [], shownHeard: Set<String> = [], shownRows: [[String]] = []
     var beside: (() -> NSWindow?)?
     var takesWords: (() -> Bool)?   // false for a model that ignores the list (Parakeet)
 
@@ -61,6 +61,11 @@ import AppKit
         note.textColor = .secondaryLabelColor
         note.frame = NSRect(x: M, y: H - 236, width: W - 2 * M - 120, height: 32)
         v.addSubview(note)
+        field.setAccessibilityLabel(L("Words"))
+        table.setAccessibilityLabel(L("Replacements"))
+        plusMinus.setAccessibilityLabel(L("Add or remove a replacement"))
+        restore.setAccessibilityLabel(L("Restore Words"))
+        restorePairs.setAccessibilityLabel(L("Restore Replacements"))
         restore.title = L("Restore")
         restore.bezelStyle = .rounded
         restore.controlSize = .small
@@ -168,7 +173,7 @@ import AppKit
         field.objectValue = Words.words
         fitField()
         rows = Words.replacements.map { [$0.heard, $0.written] }
-        shownWords = Words.words; shownHeard = Set(rows.map { $0[0].lowercased() })
+        shownWords = Words.words; shownHeard = Set(rows.map { $0[0].lowercased() }); shownRows = rows
         table.reloadData()
         refresh()
     }
@@ -181,6 +186,7 @@ import AppKit
 
     @objc func wordsEdited() {
         let mine = (field.objectValue as? [String]) ?? []
+        guard mine != shownWords else { return refresh() }   // nothing changed here: what was changed elsewhere meanwhile stays changed
         let known = Set((shownWords + mine).map { $0.lowercased() })
         Words.words = mine + Words.words.filter { !known.contains($0.lowercased()) }
         shownWords = mine
@@ -223,6 +229,7 @@ import AppKit
         saveRows()
         Words.restorePairs()
         rows = Words.replacements.map { [$0.heard, $0.written] }
+        shownRows = rows
         shownHeard = Set(rows.map { $0[0].lowercased() })
         table.reloadData()
         refresh()
@@ -280,6 +287,8 @@ import AppKit
     }
 
     func saveRows() {
+        guard rows != shownRows else { return refresh() }   // as with the words
+        shownRows = rows
         let mine = rows.map { (Words.tidy($0[0]), Words.tidy($0[1])) }
             .filter { !$0.0.isEmpty && !$0.1.isEmpty }
         let known = shownHeard.union(mine.map { $0.0.lowercased() })
@@ -291,6 +300,7 @@ import AppKit
     func numberOfRows(in t: NSTableView) -> Int { rows.count }
     func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row: Int) -> NSView? {
         let f = NSTextField(string: rows[row][c?.identifier.rawValue == "heard" ? 0 : 1])
+        f.setAccessibilityLabel(c?.title)
         f.isBordered = false
         f.drawsBackground = false
         f.isEditable = true

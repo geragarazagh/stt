@@ -13,6 +13,10 @@ extension App {
         shelf.again = { [weak self] r, m in self?.again(r, with: m) }
         shelf.hotKey = { [weak self] in self?.window?.keyButton.title ?? "" }
         buildMenu()
+        // Settings closed after the main window: the Dock icon goes with the last of the two.
+        window?.closed = { [weak self] in
+            DispatchQueue.main.async { if self?.main?.window.isVisible != true, self?.window?.panel.isVisible != true { NSApp.setActivationPolicy(.accessory) } }
+        }
     }
 
     @objc func showMain() {
@@ -34,14 +38,16 @@ extension App {
     // The wave and the clock under the list follow the microphone, 20 times a second, as the iPhone's card.
     func showRecording() {
         let s = Shelf.shared
-        s.started = Date(); s.stopped = nil; s.wave = []; s.phase = .recording
+        s.started = Date(); s.stopped = nil; Meter.shared.wave = []; s.phase = .recording
         levelTimer?.invalidate()
-        levelTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.recording else { return }
-                Shelf.shared.wave.append(self.recorder.level())
+                Meter.shared.wave.append(self.recorder.level())
             }
         }
+        RunLoop.main.add(t, forMode: .common)   // an open menu or a dragged edge stopped the wave
+        levelTimer = t
     }
 
     // MARK: keep
@@ -91,7 +97,7 @@ extension App {
     // and the record says which model made it.
     func again(_ r: Recording, with m: ASRModel) {
         guard let u = r.audioURL, !recording, !stopping, let back = current else { return }
-        let id = r.objectID
+        let id = r.objectID, was = r.text
         Shelf.shared.busy.insert(id)
         let engine = self.engine
         // The chosen language only where this model knows it.
@@ -111,9 +117,11 @@ extension App {
             DispatchQueue.main.async {
                 Shelf.shared.busy.remove(id)
                 switch result {
-                case .success(let text) where !text.isEmpty:
-                    History.shared.edit(r, text: text); r.model = m.id; r.edited = nil
+                // Corrected by hand while it was being read again: the person's words stay.
+                case .success(let text) where !text.isEmpty && r.text == was:
+                    History.shared.edit(r, text: text); r.model = m.id   // `edited` stays: a recovered recording's period counts from it
                     try? r.managedObjectContext?.save()
+                case .success(let text) where !text.isEmpty: break
                 case .success: report(L("Transcription failed"), L("No speech found"))
                 case .failure(let e): report(L("Transcription failed"), "\(e)")
                 }
@@ -138,7 +146,8 @@ extension App {
             return i
         }
         let updates = item(L("Check for Updates…"), #selector(Updates.check), "", [], Updates.shared)
-        _ = menu("STT", [item(L("Settings…"), #selector(showSettings), ",", .command, self), updates, .separator(),
+        _ = menu("STT", [item(L("Settings…"), #selector(showSettings), ",", .command, self),
+                         item(L("Dictionary…"), #selector(showDictionary), "", [], self), updates, .separator(),
                          item(L("Hide STT"), #selector(NSApplication.hide(_:)), "h"),
                          item(L("Hide Others"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
                          item(L("Show All"), #selector(NSApplication.unhideAllApplications(_:))), .separator(),
@@ -186,7 +195,7 @@ extension App {
         case "recording", "transcribing":
             s.started = Date().addingTimeInterval(-4.71); s.phase = .recording
             var x: UInt64 = 7
-            s.wave = (0..<94).map { i in
+            Meter.shared.wave = (0..<94).map { i in
                 x = x &* 6364136223846793005 &+ 1442695040888963407
                 let r = Float(x >> 40) / Float(1 << 24), word = sin(Float(i) / 2.3) * 0.5 + 0.5
                 return min(1, (0.12 + 0.5 * word + 0.38 * r) * ((i / 17) % 5 == 4 ? 0.05 : 1))
@@ -194,7 +203,7 @@ extension App {
             if env["STT_DEMO"] == "transcribing" { s.stopped = Date(); s.phase = .transcribing }
             else {
                 Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
-                    MainActor.assumeIsolated { if s.phase == .recording { s.wave.append(Float.random(in: 0.1...0.9)) } }
+                    MainActor.assumeIsolated { if s.phase == .recording { Meter.shared.wave.append(Float.random(in: 0.1...0.9)) } }
                 }
             }
         case "deliver":

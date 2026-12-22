@@ -140,6 +140,9 @@ final class WindowDrop: NSView {
         panel.titlebarAppearsTransparent = true
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
         panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panel.title = L("Transcribe File"); panel.titleVisibility = .hidden
+        bar.setAccessibilityLabel(L("Transcribing…"))
+        symbol.setAccessibilityElement(false)
         let v = panel.contentView!
         v.addSubview(area)
         // A drop during a job joins it; only a missing model refuses one.
@@ -190,8 +193,8 @@ final class WindowDrop: NSView {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.window === self.panel else { return e }
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
-            if e.keyCode == 53 && mods.isEmpty || e.keyCode == 13 && mods == .command { self.panel.performClose(nil); return nil }
-            if e.keyCode == 31 && mods == .command, self.idle { self.chooseFile(); return nil }   // Command-O, as in every Mac app
+            if e.keyCode == 53 && mods.isEmpty || e.charactersIgnoringModifiers == "w" && mods == .command { self.panel.performClose(nil); return nil }
+            if e.charactersIgnoringModifiers == "o" && mods == .command, self.idle { self.chooseFile(); return nil }   // Command-O, as in every Mac app
             return e
         }
         showIdle()
@@ -201,6 +204,7 @@ final class WindowDrop: NSView {
 
     func show() {
         if idle { showIdle() }
+        AppWindow.keyboard(panel)
         if !panel.isVisible { position() }
         panel.orderFrontRegardless()
         panel.makeKey()
