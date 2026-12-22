@@ -7,6 +7,7 @@ A windowless edition with the same function, every setting and history action a 
 ## Architecture
 
 - `shared/engine.swift` — Silero VAD + `transcribe.cpp` inference, Whisper prompt token budgeting, stall/garbage re-decode, subtitle-credit & filler filters, `printable()`.
+- `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation; test: `tests/paragraphs`).
 - `shared/dictionary.swift` — built-in `presetWords` (24) and `presetPairs` (104), `Words` storage + `add`/`remove` validation (`Words.problem`), case-aware Cyrillic replacement engine `replace()`.
 - `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`, `historyKeep`).
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.

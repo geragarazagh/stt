@@ -1061,7 +1061,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let engine = self.engine
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
-                do { c.resume(returning: .success(try engine.transcribe(try readMedia(url)))) } catch { c.resume(returning: .failure(error)) }
+                do {
+                    let r = try engine.transcribeTimed(try readMedia(url))
+                    c.resume(returning: .success(paragraphs(r.text, r.cues)))
+                } catch { c.resume(returning: .failure(error)) }
             }
         }
     }
@@ -1154,7 +1157,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 switch result {
                 case .success(let r) where r.text.isEmpty: self.failures.append("\(name): \(L("No speech found"))")
                 case .success(let r):
-                    let text = r.text
+                    let text = paragraphs(r.text, r.cues)
                     self.texts.append(text)
                     do {
                         guard folder >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: folderError) ?? .EACCES) }
