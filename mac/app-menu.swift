@@ -79,7 +79,7 @@ extension App {
         let gone = History.shared.wouldErase(new)
         if gone > 0 {
             let a = NSAlert()
-            a.messageText = String(format: L("Delete %d recordings?"), gone)
+            a.messageText = gone == 1 ? L("Delete 1 recording?") : String(format: L("Delete %d recordings?"), gone)
             a.informativeText = L("These recordings will be deleted. This action cannot be undone.")
             a.addButton(withTitle: L("Delete")).hasDestructiveAction = true
             a.addButton(withTitle: L("Cancel"))

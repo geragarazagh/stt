@@ -224,7 +224,11 @@ struct ShelfView: View {
     func remove(_ selected: Set<NSManagedObjectID>) {
         let ids = selected.intersection(shown.map(\.objectID))
         guard !ids.isEmpty else { return }
-        if inTrash { erasing = ids } else { shelf.delete(ids); selection.subtract(ids) }
+        if inTrash { erasing = ids; return }
+        // The row that takes the place of the deleted ones is the open one, so ⌫ goes on down the list.
+        let rows = shown.map(\.objectID), at = rows.firstIndex(where: ids.contains) ?? 0, rest = rows.filter { !ids.contains($0) }
+        shelf.delete(ids)
+        selection = rest.isEmpty ? [] : [rest[min(at, rest.count - 1)]]
     }
 
     // A narrow window, as Voice Memos (a Catalyst split view) does it, measured 2026-12-02 on his Mac: below the width
@@ -318,7 +322,7 @@ struct ShelfView: View {
                 HStack {
                     Button(L("Recover All")) { shelf.recover(Set(shelf.trash.map(\.objectID))); selection = [] }
                     Spacer()
-                    Button(L("Delete All")) { erasing = Set(shelf.trash.map(\.objectID)) }
+                    Button(L("Delete All…")) { erasing = Set(shelf.trash.map(\.objectID)) }
                 }
                 .disabled(shelf.trash.isEmpty)
                 .padding(12)
@@ -376,6 +380,10 @@ struct ShelfView: View {
         .modifier(SearchInToolbar(text: $search))
         .toolbar {
             ToolbarItemGroup {
+                if !inTrash, !picked.isEmpty {
+                    Button { shelf.copy(selection) } label: { Label(L(picked.count == 1 ? "Copy Text" : "Copy Texts"), systemImage: "doc.on.doc") }
+                        .help(L(picked.count == 1 ? "Copy Text" : "Copy Texts"))
+                }
                 if picked.count == 1, let r = picked.first, !inTrash { ShareMenu(r: r) }
                 Button { remove(selection) } label: { Label(L("Delete"), systemImage: "trash") }
                     .disabled(selection.isEmpty)
@@ -401,7 +409,9 @@ struct ShelfView: View {
             guard let id else { return }
             search = ""; selection = [id]
         }
-        .onReceive(shelf.$folder) { f in search = ""; if f == .deleted { columns = .all } }   // where one is stays in sight
+        // What a search hides is not selected either: it was open, copied and counted without being seen.
+        .onChange(of: search) { _ in selection.formIntersection(shown.map(\.objectID)) }
+        .onReceive(shelf.$folder) { f in search = ""; if f == .deleted, !narrow { columns = .all } }   // where one is stays in sight
         .onReceive(shelf.$items) { items in
             guard !inTrash else { return }
             let ids = Set(items.map(\.objectID)); selection.formIntersection(ids)
@@ -473,7 +483,7 @@ struct Row: View {
         VStack(alignment: .leading, spacing: 3) {
             if r.notTranscribed { Text(L("Not Transcribed")).foregroundStyle(.secondary) } else { Text(r.text ?? "").lineLimit(2) }
             HStack {
-                Text(trash ? daysLeft(r) : when(r.created ?? Date()))
+                Text(trash ? when(r.created ?? Date()) + " · " + String(format: L("%@ left"), daysLeft(r)) : when(r.created ?? Date()))
                 Spacer()
                 if shelf.busy.contains(r.objectID) { ProgressView().controlSize(.small).accessibilityLabel(L("Transcribing…")) }
                 Text(length(r.duration)).monospacedDigit()
@@ -489,6 +499,7 @@ struct Detail: View {
     @ObservedObject var r: Recording
     var trash = false
     var recover: () -> Void = {}
+    @EnvironmentObject var shelf: Shelf
     @State private var draft = ""
     @StateObject private var player = Player()
     var body: some View {
@@ -496,7 +507,7 @@ struct Detail: View {
             if trash {
                 // Recently Deleted: read only, as there; one button brings it back.
                 HStack {
-                    Text(daysLeft(r)).font(.callout).foregroundStyle(.secondary)
+                    Text(when(r.created ?? Date()) + " · " + String(format: L("%@ left"), daysLeft(r))).font(.callout).foregroundStyle(.secondary)
                     Spacer()
                     Button(L("Recover"), action: recover)
                 }
@@ -519,6 +530,7 @@ struct Detail: View {
             }
         }
         .onDisappear { player.stop() }
+        .onReceive(shelf.$phase) { if $0 == .recording { player.pause() } }   // or the old recording is heard in the new one
     }
 }
 
@@ -545,6 +557,7 @@ final class Player: NSObject, ObservableObject, AVAudioPlayerDelegate {
             timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in self?.time = self?.p?.currentTime ?? 0 }
         }
     }
+    func pause() { if playing { toggle() } }
     func seek(_ t: Double) { p?.currentTime = max(0, min(duration, t)); time = p?.currentTime ?? 0 }
     func stop() { p?.stop(); playing = false; timer?.invalidate() }
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -717,7 +730,9 @@ struct Empty<Extra: View>: View {
 }
 
 // «0:08», as Voice Memos writes a length.
-func length(_ s: Double) -> String { String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) }
+func length(_ s: Double) -> String {
+    s < 3600 ? String(format: "%d:%02d", Int(s) / 60, Int(s) % 60) : String(format: "%d:%02d:%02d", Int(s) / 3600, Int(s) / 60 % 60, Int(s) % 60)
+}
 
 // «14:52» today, «Yesterday», then a date: Voice Memos' way, in the person's language.
 func when(_ d: Date) -> String {
