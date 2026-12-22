@@ -47,7 +47,13 @@ import SwiftUI
 
     func pick(_ ids: Set<NSManagedObjectID>) -> [Recording] { (items + trash).filter { ids.contains($0.objectID) } }
     func delete(_ ids: Set<NSManagedObjectID>) { History.shared.delete(pick(ids)); reload() }
-    func recover(_ ids: Set<NSManagedObjectID>) { History.shared.recover(pick(ids)); reload() }
+    // A cancelled recording has no text until it is wanted back: then it is transcribed, with the model in use.
+    func recover(_ ids: Set<NSManagedObjectID>) {
+        let rs = pick(ids)
+        History.shared.recover(rs); reload()
+        guard let m = models.first(where: { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }) else { return }
+        for r in rs where r.notTranscribed { again(r, m) }
+    }
     func erase(_ ids: Set<NSManagedObjectID>) { History.shared.erase(pick(ids)); reload() }
 
     func copy(_ ids: Set<NSManagedObjectID>) {
@@ -445,7 +451,7 @@ struct Row: View {
     var trash = false
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(r.text ?? "").lineLimit(2)
+            if r.notTranscribed { Text(L("Cancelled")).foregroundStyle(.secondary) } else { Text(r.text ?? "").lineLimit(2) }
             HStack {
                 Text(trash ? daysLeft(r) : when(r.created ?? Date()))
                 Spacer()
@@ -555,7 +561,7 @@ struct PlayerBar: View {
 }
 
 // Under the list: Apple's record control. While recording, the running wave, the time in hundredths and Stop; a ✕ to
-// cancel (nothing kept, as the Cancel Recording key); while the text is made, the wave greys and a spinner turns.
+// cancel (to Recently Deleted, as the Cancel Recording key); while the text is made, the wave greys and a spinner turns.
 struct RecordBar: View {
     @EnvironmentObject var shelf: Shelf
     var body: some View {

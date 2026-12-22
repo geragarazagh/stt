@@ -963,10 +963,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func cancel() {
         guard recording else { return }
         recording = false
-        _ = recorder.stop()
+        let pcm = recorder.stop()
         soundBack()
         levelTimer?.invalidate()
         Shelf.shared.phase = .idle
+        // To Recently Deleted, as anything else thrown away (history.swift, addCancelled); never what was said while a
+        // password field is active, which is not kept either when it is not cancelled (deliver).
+        if !IsSecureEventInputEnabled(), History.shared.addCancelled(samples: pcm, model: current?.id ?? "",
+                                                                     language: UserDefaults.standard.string(forKey: "language")) != nil {
+            Shelf.shared.reload()
+        }
     }
 
     // The last word often ends as the key goes down, and the sound of it reaches the recorder a little later: 0.3 s more
