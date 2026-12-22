@@ -1026,12 +1026,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
-    func cancel() {
-        guard recording else { return }
-        recording = false
-        let pcm = recorder.stop()
-    }
-
     // Every 2 s of a recording: with more than a piece of new sound (30 s), the engine reads what is settled of it while
     // the person goes on (engine.swift, readAhead). A short dictation never gets here. One look at a time, and at least
     // 5 s of new sound between two.
@@ -1071,7 +1065,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         guard recording else { return }
         recording = false
         stopReadingAhead(forget: true)
-        _ = recorder.stop()
+        let pcm = recorder.stop()
         soundBack()
         levelTimer?.invalidate()
         Shelf.shared.phase = .idle
@@ -1099,6 +1093,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             // Stopped before the 3 seconds were over (a short phrase with the key held), and not a sound came in it.
             let seconds = Date().timeIntervalSince(Shelf.shared.started)
             let dead = seconds >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
+            stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
             let pcm = recorder.stop()
             soundBack()
             if dead {
@@ -1107,10 +1102,6 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 noSoundAlert(name)
                 return
             }
-            transcribe(pcm)
-            stopReadingAhead(forget: recorder.hasCall)   // a call's other side is not in what was read
-            let pcm = recorder.stop()
-            soundBack()
             transcribe(pcm, recording: recordingNumber)
         }
     }
