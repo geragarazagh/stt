@@ -143,6 +143,14 @@ final class Recorder {
         return name.takeRetainedValue() as String
     }
 
+    // The sound from sample `start` to now, once there are `atLeast` samples of it (engine.swift, readAhead). Never in a
+    // call: there the other side is laid over the microphone at the stop, so what is here now is not yet what is read.
+    func soFar(from start: Int, atLeast: Int) -> [Float]? {
+        guard other == nil else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        return samples.count - start >= atLeast ? Array(samples[start...]) : nil
+    }
+
     // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
     func level() -> Float {
         lock.lock(); defer { lock.unlock() }
@@ -153,6 +161,8 @@ final class Recorder {
         let db = 10 * log10(max(sum / Float(n), 1e-10))
         return max(0, min(1, (db + 55) / 50))
     }
+
+    var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
 
     func stop() -> [Float] {
         watch?.invalidate()
@@ -970,6 +980,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkMicrophone() }
             }
+            startReadingAhead()
         } catch {
             soundBack()
             report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
@@ -1019,6 +1030,48 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         guard recording else { return }
         recording = false
         let pcm = recorder.stop()
+    }
+
+    // Every 2 s of a recording: with more than a piece of new sound (30 s), the engine reads what is settled of it while
+    // the person goes on (engine.swift, readAhead). A short dictation never gets here. One look at a time, and at least
+    // 5 s of new sound between two.
+    var recordingNumber = 0, readTo = 0, lookedAt = 0, looking = false
+    var aheadTimer: Timer?
+
+    func startReadingAhead() {
+        recordingNumber += 1; readTo = 0; lookedAt = 0; looking = false
+        aheadTimer?.invalidate()
+        aheadTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.readAhead() }
+        }
+    }
+
+    private func readAhead() {
+        guard recording, !looking, let more = recorder.soFar(from: readTo, atLeast: max(30 * 16000, lookedAt - readTo + 5 * 16000)) else { return }
+        looking = true
+        lookedAt = readTo + more.count
+        let engine = self.engine, n = recordingNumber, from = readTo
+        engine.queue.async {
+            let next = engine.readAhead(n, from: from, more)
+            DispatchQueue.main.async {
+                guard self.recordingNumber == n else { return }
+                self.readTo = next; self.looking = false
+            }
+        }
+    }
+
+    func stopReadingAhead(forget: Bool) {
+        aheadTimer?.invalidate(); aheadTimer = nil
+        guard forget else { return }
+        let engine = self.engine
+        engine.queue.async { engine.forgetAhead() }
+    }
+
+    func cancel() {
+        guard recording else { return }
+        recording = false
+        stopReadingAhead(forget: true)
+        _ = recorder.stop()
         soundBack()
         levelTimer?.invalidate()
         Shelf.shared.phase = .idle
@@ -1055,15 +1108,19 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 return
             }
             transcribe(pcm)
+            stopReadingAhead(forget: recorder.hasCall)   // a call's other side is not in what was read
+            let pcm = recorder.stop()
+            soundBack()
+            transcribe(pcm, recording: recordingNumber)
         }
     }
 
     // The recording exists only here, in memory, and goes when this ends. If recognition fails it can be tried again.
-    func transcribe(_ pcm: [Float]) {
+    func transcribe(_ pcm: [Float], recording: Int) {
         let engine = self.engine
         engine.queue.async {
             do {
-                let text = try engine.transcribe(pcm)
+                let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
                     let delivered = self.deliver(text)
@@ -1085,7 +1142,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     a.addButton(withTitle: "OK")
                     NSApp.activate(ignoringOtherApps: true)
                     switch a.runModal() {
-                    case .alertFirstButtonReturn: self.transcribe(pcm)
+                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording)
                     case .alertSecondButtonReturn:
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("\(L("Transcription failed"))\n\(error)", forType: .string)
