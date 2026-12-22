@@ -542,7 +542,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             load(m)
             if window?.wantedAtLaunch == true { showMain(); demo() }
         } else { window?.show(); demo() }   // demo(): the test copy only
-        if AXIsProcessTrusted() { tryTap() }
+        // The tap is off and nothing is under way that starting again would cut off.
+        Access.shared.needed = { [weak self] in self.map { $0.keyTap == nil && $0.idle } ?? false }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(accessChanged), name: Access.changed,
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
+        tryTap()
         control.toggle = { [weak self] in
             guard let self else { return "STT is not ready." }
             if self.current == nil && !self.recording { return "No model: choose one in the STT window." }
@@ -583,9 +587,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         asked = true
         AVCaptureDevice.requestAccess(for: .audio) { _ in
             DispatchQueue.main.async {
-                if !AXIsProcessTrusted() {
-                    AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
-                }
+                Access.shared.ask()
                 self.tryTap()
             }
         }
@@ -608,35 +610,56 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
     }
 
-    // Accessibility can be granted at any moment after launch, and macOS tells nobody.
+    // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news. AXIsProcessTrusted can go on
+    // saying yes after it was taken away, so the tap is dropped and made anew (tryTap): that only works with the permission.
+    // Not during a recording, whose end the tap is waiting for; watchTrust goes on looking then.
+    @objc private func accessChanged() {
+        Access.shared.changedNow()
+        for wait in [0.5, 5] { DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.keyTap != nil, self.idle, self.window?.recording != true else { return }
+            self.dropTap()
+            self.tryTap()
+        } }
+    }
+
+    private func dropTap() {
+        keyTap?.stop()
+        keyTap = nil
+        if let w = window { w.tapOwnsKeys = false; _ = w.register(w.shortcut); w.refresh() }
+        syncTapState()
+    }
+
+    // Accessibility can be granted at any moment after launch, and on macOS 27 this process never learns of it: access.swift.
+    private var tapLooking = false
     func tryTap() {
-        guard window?.tapOwnsKeys == false else { return }
+        guard window?.tapOwnsKeys == false, !tapLooking else { return }
         // The check comes first: asking for a tap without the grant can raise a dialog of its own.
         if AXIsProcessTrusted(), let state = currentTapState,
            let tap = KeyTap(state: state, onAction: { [weak self] action in
                MainActor.assumeIsolated { self?.handleTapAction(action) }
            }) {
             keyTap = tap
+            UserDefaults.standard.removeObject(forKey: Access.restarted)
             window?.tapOwnsKeys = true
             window?.unregister()
             window?.refresh()
             syncTapState()
             watchTrust()
         } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryTap() }
+            Access.shared.look()
+            tapLooking = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tapLooking = false; self.tryTap() }
         }
     }
 
     // It can be taken away while STT runs too (switched off and on in System Settings): the tap is dead or worse then, so the
     // Carbon key comes back and the wait for the grant begins again.
     private func watchTrust() {
+        let watched = keyTap
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.keyTap != nil else { return }
+            guard let self, self.keyTap != nil, self.keyTap === watched else { return }   // one watch per tap
             if AXIsProcessTrusted() { self.watchTrust(); return }
-            self.keyTap?.stop()
-            self.keyTap = nil
-            if let w = self.window { w.tapOwnsKeys = false; _ = w.register(w.shortcut); w.refresh() }
-            self.syncTapState()
+            self.dropTap()
             self.tryTap()
         }
     }
@@ -1211,6 +1234,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // tail doesn't record them. A press during the tail is ignored.
     let tailSeconds = 0.3
     var stopping = false
+    // Nothing recorded, transcribed, downloaded or given back to the clipboard, no file being read: STT may start itself again.
+    var idle: Bool {
+        !recording && !stopping && dictating == 0 && downloading == nil && restore == nil && fileJob == nil && fileQueue.isEmpty
+            && Shelf.shared.busy.isEmpty
+    }
     func finish() {
         recording = false
         stopping = true
@@ -1674,6 +1702,7 @@ private func create(_ folder: Int32, _ name: String, _ body: String) throws {
         setenv("GGML_METAL_NO_RESIDENCY", "1", 1)
         Transcribe.disableLogging()
         let args = CommandLine.arguments
+        if args.dropFirst() == ["--has-access"] { exit(AXIsProcessTrusted() ? 0 : 1) }   // access.swift; before the commands, which refuse it
         // The command line (cli.swift) exits when it is one; the app goes on otherwise.
         _ = MainActor.assumeIsolated { runCommandLine(args) }
         startInBackgroundIfAtLogin()
