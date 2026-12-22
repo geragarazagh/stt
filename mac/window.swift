@@ -27,6 +27,12 @@ private let namedKeys: [Int: String] = [
     kVK_PageUp: "⇞", kVK_PageDown: "⇟", kVK_ForwardDelete: "⌦", kVK_Delete: "⌫", kVK_Return: "↩", kVK_Tab: "⇥", kVK_Space: "Space", kVK_Escape: "Esc"]
 
 // The Latin character of a key, whatever layout is on: a shortcut reads ⌘K, not ⌘Л.
+// The letter a key press means in a shortcut, under a Russian layout too.
+func latinLetter(_ e: NSEvent) -> String {
+    if let s = e.charactersIgnoringModifiers?.lowercased(), s.first?.isASCII == true { return s }
+    return keyName(Int(e.keyCode)).lowercased()
+}
+
 private func keyName(_ key: Int) -> String {
     if let name = functionKeys[key] ?? namedKeys[key] { return name }
     guard let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -76,8 +82,8 @@ func startInBackgroundIfAtLogin() {
 
 
 // Carbon's handler is a C function and can capture nothing.
-private var onHotKey: (() -> Void)?
-private var onHotKeyUp: (() -> Void)?
+private var onHotKey: ((TimeInterval) -> Void)?
+private var onHotKeyUp: ((TimeInterval) -> Void)?
 
 // An alert from inside a block of the main queue would hold the queue until it is closed, and with it the key: the same thing
 // a turn later, from the run loop itself, holds nothing.
@@ -147,7 +153,7 @@ final class AppIconView: NSImageView {
     // activation in the stress matrix (2026-11-27), so it is asked on a background queue, one question at a time.
     private var loginAsking = false, loginAgain = false, loginGeneration = 0
 
-    init(name: String, github: String, defaultShortcut: Shortcut, defaultCancel: Shortcut? = nil, above: NSView? = nil, extra: NSView? = nil, showsAtLaunch: Bool = true, release: (() -> Void)? = nil, action: @escaping () -> Void) {
+    init(name: String, github: String, defaultShortcut: Shortcut, defaultCancel: Shortcut? = nil, above: NSView? = nil, extra: NSView? = nil, showsAtLaunch: Bool = true, release: ((TimeInterval) -> Void)? = nil, action: @escaping (TimeInterval) -> Void) {
         self.extra = extra
         self.above = above
         self.name = name
@@ -167,7 +173,8 @@ final class AppIconView: NSImageView {
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
-            DispatchQueue.main.async { if pressed { onHotKey?() } else { onHotKeyUp?() } }
+            let at = ProcessInfo.processInfo.systemUptime   // when the key moved: the press may still be starting the recording
+            DispatchQueue.main.async { if pressed { onHotKey?(at) } else { onHotKeyUp?(at) } }
             return noErr
         }, 2, &specs, nil, nil)
 
@@ -295,7 +302,8 @@ final class AppIconView: NSImageView {
     func show() {
         refresh()
         Self.keyboard(panel)
-        if captureWhenShown { captureWhenShown = false; startRecording(); status.stringValue = L("This shortcut can’t be used") }
+        if captureWhenShown, hotKey == nil, !tapOwnsKeys { startRecording(); status.stringValue = L("This shortcut can’t be used") }
+        captureWhenShown = false
         if !panel.isVisible { panel.center() }
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -379,7 +387,7 @@ final class AppIconView: NSImageView {
     @objc func cancelButtonClicked() {
         let same = recording && recordingCancel
         cancelRecording()
-        if !same { recording = true; recordingCancel = true; cancelButton.title = L("Press a shortcut"); cancelButton.state = .on; status.stringValue = "" }
+        if !same { recording = true; recordingCancel = true; cancelButton.title = L("Press a shortcut"); cancelButton.setAccessibilityLabel("\(L("Cancel Recording")), \(cancelButton.title)"); cancelButton.state = .on; status.stringValue = "" }
     }
 
     // The current key is unregistered first: a registered hot key never reaches the app as a key
@@ -388,6 +396,7 @@ final class AppIconView: NSImageView {
         recording = true
         unregister()
         keyButton.title = L("Press a shortcut")
+        keyButton.setAccessibilityLabel("\(cancelKey != nil ? L("Recording") : L("Shortcut")), \(keyButton.title)")
         keyButton.state = .on
         status.stringValue = ""
     }
@@ -417,7 +426,7 @@ final class AppIconView: NSImageView {
 
         guard recording else {
             // By the letter, not the place of the key: on a French keyboard ⌘A stands where Q does, and quit STT.
-            let letter = e.charactersIgnoringModifiers?.lowercased(), latin = letter?.first?.isASCII == true ? letter : keyName(key).lowercased()
+            let latin = latinLetter(e)
             if key == kVK_Escape && mods == 0 || latin == "w" && mods == cmdKey { panel.performClose(nil); return nil }
             if latin == "q" && mods == cmdKey { NSApp.terminate(nil); return nil }
             return e

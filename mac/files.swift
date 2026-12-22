@@ -193,8 +193,8 @@ final class WindowDrop: NSView {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
             guard let self, e.window === self.panel else { return e }
             let mods = e.modifierFlags.intersection([.command, .option, .control, .shift])
-            if e.keyCode == 53 && mods.isEmpty || e.charactersIgnoringModifiers == "w" && mods == .command { self.panel.performClose(nil); return nil }
-            if e.charactersIgnoringModifiers == "o" && mods == .command, self.idle { self.chooseFile(); return nil }   // Command-O, as in every Mac app
+            if e.keyCode == 53 && mods.isEmpty || latinLetter(e) == "w" && mods == .command { self.panel.performClose(nil); return nil }
+            if latinLetter(e) == "o" && mods == .command, self.idle { self.chooseFile(); return nil }   // Command-O, as in every Mac app
             return e
         }
         showIdle()

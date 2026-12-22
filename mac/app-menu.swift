@@ -15,7 +15,7 @@ extension App {
         buildMenu()
         // Settings closed after the main window: the Dock icon goes with the last of the two.
         window?.closed = { [weak self] in
-            DispatchQueue.main.async { if self?.main?.window.isVisible != true, self?.window?.panel.isVisible != true { NSApp.setActivationPolicy(.accessory) } }
+            DispatchQueue.main.async { if self?.main?.window.isVisible != true, self?.main?.window.isMiniaturized != true, self?.window?.panel.isVisible != true { NSApp.setActivationPolicy(.accessory) } }
         }
     }
 
@@ -119,7 +119,8 @@ extension App {
                 switch result {
                 // Corrected by hand while it was being read again: the person's words stay.
                 case .success(let text) where !text.isEmpty && r.text == was:
-                    History.shared.edit(r, text: text); r.model = m.id   // `edited` stays: a recovered recording's period counts from it
+                    let hand = r.edited   // when the person last had it in hand, a recovery included: its period counts from that
+                    History.shared.edit(r, text: text); r.model = m.id; r.edited = hand
                     try? r.managedObjectContext?.save()
                 case .success(let text) where !text.isEmpty: break
                 case .success: report(L("Transcription failed"), L("No speech found"))
