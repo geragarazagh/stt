@@ -261,6 +261,7 @@ final class AppIconView: NSImageView {
         loginSwitch.target = self; loginSwitch.action = #selector(loginChanged)
         loginSwitch.refusesFirstResponder = true
         loginSwitch.setAccessibilityLabel(L("Open at Login"))
+        loginSwitch.isEnabled = false   // until macOS has said how it stands (refreshLogin)
         v.addSubview(loginSwitch)
 
         var x = M
@@ -333,6 +334,7 @@ final class AppIconView: NSImageView {
                 self.loginAsking = false
                 // A click on the switch meanwhile set it from a fresher answer.
                 if generation == self.loginGeneration { self.loginSwitch.state = on ? .on : .off }
+                self.loginSwitch.isEnabled = true
                 if self.loginAgain { self.loginAgain = false; self.refreshLogin() }
             }
         }
@@ -348,9 +350,10 @@ final class AppIconView: NSImageView {
     }
 
     @objc func loginChanged() {
+        let turnedOn = loginSwitch.state == .on
         do {
             if loginSwitch.state == .on {
-                if login.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else { try login.register() }
+                if login.status != .requiresApproval { try login.register() }
             } else {
                 try login.unregister()
             }
@@ -358,7 +361,10 @@ final class AppIconView: NSImageView {
             report("\(name): \(L("Open at Login"))", "\(error)")
         }
         loginGeneration += 1
-        loginSwitch.state = login.status == .enabled ? .on : .off
+        let now = login.status
+        loginSwitch.state = now == .enabled ? .on : .off
+        // Switched off by the person in System Settings before: only there it goes on again.
+        if turnedOn && now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
     // MARK: hot key
@@ -442,8 +448,15 @@ final class AppIconView: NSImageView {
             status.stringValue = L("Needs ⌘, ⌥ or ⌃")
             return
         }
+        // Told by the letter the layout puts there (on a Cyrillic one, its Latin twin), as menus are. #HEX's 5c9104f.
+        let letter = mods == cmdKey ? keyName(key).uppercased() : ""
+        if letter == "W" || letter == "Q" { return cancelRecording() }   // pressed to leave
         // STT pastes with it, and would hear its own press.
-        if mods == cmdKey, key == keyCode(of: "v") { status.stringValue = L("Already in use"); return }
+        if letter == "V" { status.stringValue = L("Already in use"); return }
+        if ["C", "X", "Z", "A", "S", "N", "O", "P", "F", "T", "H", "M", ","].contains(letter) {   // every app's own menu: taken, gone from every app
+            status.stringValue = L("This shortcut can’t be used")
+            return
+        }
         if recordingCancel {
             if new == shortcut { status.stringValue = L("Already in use"); return }
             cancelKey = new
