@@ -79,7 +79,18 @@ func startInBackgroundIfAtLogin() {
 private var onHotKey: (() -> Void)?
 private var onHotKeyUp: (() -> Void)?
 
+// An alert from inside a block of the main queue would hold the queue until it is closed, and with it the key: the same thing
+// a turn later, from the run loop itself, holds nothing.
+@MainActor func afterThisBlock(_ f: @escaping @MainActor () -> Void) {
+    RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated(f) }
+    CFRunLoopWakeUp(CFRunLoopGetMain())
+}
+
 func report(_ title: String, _ details: String) {
+    DispatchQueue.main.async { afterThisBlock { showReport(title, details) } }
+}
+
+@MainActor private func showReport(_ title: String, _ details: String) {
     NSApp.activate(ignoringOtherApps: true)
     let a = NSAlert()
     a.messageText = title
@@ -240,6 +251,7 @@ final class AppIconView: NSImageView {
         loginSwitch.frame.origin = NSPoint(x: W - M - loginSwitch.frame.width + 5, y: 58 + up)   // the switch draws 5 pt inside its frame
         loginSwitch.target = self; loginSwitch.action = #selector(loginChanged)
         loginSwitch.refusesFirstResponder = true
+        loginSwitch.setAccessibilityLabel(L("Open at Login"))
         v.addSubview(loginSwitch)
 
         var x = M

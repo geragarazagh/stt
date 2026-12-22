@@ -81,6 +81,7 @@ import AppKit
         // As macOS's Text Replacements: several rows at once (⌘A, Shift, ⌘-click), ⌫ removes them, ⌘C copies them as
         // «heard<Tab>written» lines and ⌘V adds such lines as rows (a list from a note or another Mac in one go).
         table.allowsMultipleSelection = true
+        table.allowsColumnReordering = false   // which column is which goes by its place
         table.remove = { [weak self] in self?.removeSelected() }
         table.copyRows = { [weak self] in self?.copySelected() }
         table.pasteRows = { [weak self] in self?.pasteRows() ?? false }

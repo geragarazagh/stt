@@ -94,7 +94,12 @@ extension App {
         let id = r.objectID
         Shelf.shared.busy.insert(id)
         let engine = self.engine
+        // The chosen language only where this model knows it.
+        let forced = UserDefaults.standard.string(forKey: "language").flatMap { m.languages.contains($0) ? $0 : nil }
         engine.queue.async {
+            let before = engine.forced
+            engine.forced = forced
+            defer { engine.forced = before }
             let result = Result { () -> String in
                 let pcm = try readMedia(u)
                 // Before the load, not after: a load that throws has already let the model in use go (Engine.load), so
@@ -141,11 +146,13 @@ extension App {
         _ = menu(L("File"), [item(L("New Recording"), #selector(newRecording), "n", .command, self),
                              item(L("Transcribe File…"), #selector(chooseFiles), "o", .command, self), .separator(),
                              item(L("Close"), #selector(NSWindow.performClose(_:)), "w")])
+        let find = item(L("Find"), #selector(NSResponder.performTextFinderAction(_:)), "f")
+        find.tag = NSTextFinder.Action.showFindInterface.rawValue   // without it the item does nothing
         _ = menu(L("Edit"), [item(L("Undo"), Selector(("undo:")), "z"), item(L("Redo"), Selector(("redo:")), "z", [.command, .shift]), .separator(),
                              item(L("Cut"), #selector(NSText.cut(_:)), "x"), item(L("Copy"), #selector(NSText.copy(_:)), "c"),
                              item(L("Paste"), #selector(NSText.paste(_:)), "v"), item(L("Delete"), #selector(NSText.delete(_:))),
                              item(L("Select All"), #selector(NSText.selectAll(_:)), "a"), .separator(),
-                             item(L("Find"), #selector(NSResponder.performTextFinderAction(_:)), "f")])
+                             find])
         _ = menu(L("View"), [item(L("Show Sidebar"), #selector(NSSplitViewController.toggleSidebar(_:)), "s", [.command, .control])])
         let win = menu(L("Window"), [item(L("Minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"),
                                      item(L("Zoom"), #selector(NSWindow.performZoom(_:))), .separator(),
@@ -193,8 +200,8 @@ extension App {
         case "deliver":
             // The output path without a microphone: STT_TEXT (and STT_TEXT2 half a second later) delivered as a dictation
             // 4 s after launch, time for the test to bring another app forward.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test") }
-            if let t = env["STT_TEXT2"] { DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { self.deliver(t) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test", secret: false) }
+            if let t = env["STT_TEXT2"] { DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { self.deliver(t, secret: false) } }
         case "settings": window?.show()
         case "keep":   // the keep menu open over the Settings window, for its shots
             window?.show(); NSApp.activate(ignoringOtherApps: true)

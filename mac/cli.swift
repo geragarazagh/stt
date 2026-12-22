@@ -384,6 +384,10 @@ func readSocket(_ fd: Int32, limit: Int, seconds: Double, toNewline: Bool) -> Da
         var a = unixAddress(path)
         let bound = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
         var st = stat()
+        // Inherited by every accepted socket: on one whose other end is already gone it can no longer be set, and the answer
+        // would end the app with SIGPIPE.
+        var quiet: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
         guard bound, chmod(path, 0o600) == 0, listen(fd, 4) == 0, lstat(path, &st) == 0 else { close(fd); fd = -1; unlink(path); return }
         inode = st.st_ino
         let s = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)

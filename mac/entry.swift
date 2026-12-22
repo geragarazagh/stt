@@ -33,26 +33,27 @@ final class Recorder {
     private let lock = NSLock()
     private var samples: [Float] = []
     private var started = Date()
+    private var startedUp = ProcessInfo.processInfo.systemUptime   // the same moment on a clock that stands still while the Mac sleeps
     private var other: AnyObject?   // SystemAudio, macOS 14.2+
     private var watch: Timer?
     private var changed: NSObjectProtocol?
     var onCall: (() -> Void)?   // a call found while recording, so the sound the person hears is not left muted
 
     func start() throws {
-        // A Mac with no microphone at all (a Mac mini or Studio with nothing plugged in): AVAudioEngine raises an exception
-        // for its input, which ended the app (found on a test machine with no sound input, 2026-11-10). So it is asked first.
-        let noInput = NSError(domain: "STT", code: 1, userInfo: [NSLocalizedDescriptionKey: L("No microphone is connected.")])
-        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
-        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
         lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
-        started = Date()
+        started = Date(); startedUp = ProcessInfo.processInfo.systemUptime
         try open()
         listenForCalls()
     }
 
     private func open() throws {
         let noInput = NSError(domain: "STT", code: 1, userInfo: [NSLocalizedDescriptionKey: L("No microphone is connected.")])
+        // A Mac with no microphone at all (a Mac mini or Studio with nothing plugged in): AVAudioEngine raises an exception
+        // for its input, which ended the app (found on a test machine with no sound input, 2026-11-10). So it is asked first,
+        // and again each time the microphone changed under a recording: the only one may have been unplugged.
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if var other = notBluetooth(), let unit = input.audioUnit {
@@ -86,11 +87,17 @@ final class Recorder {
     private func reopen() {
         guard let old = engine, !old.isRunning else { return }
         close()
+        openAgain()
+    }
+
+    // Tried until it works (listenForCalls asks four times a second): a device still settling refuses the first time, and
+    // the recording would go on with nothing coming in.
+    private func openAgain() {
         // The sound missed while the microphone was being changed is kept as silence, so what follows stays at its time
         // (the other side of a call is laid at its own time; measured: 0.4-0.9 s each time a call's voice processing
         // starts or ends).
         lock.lock()
-        let due = Int(Date().timeIntervalSince(started) * 16000)
+        let due = Int((ProcessInfo.processInfo.systemUptime - startedUp) * 16000)
         if samples.count < due { samples += [Float](repeating: 0, count: due - samples.count) }
         lock.unlock()
         try? open()
@@ -102,6 +109,7 @@ final class Recorder {
     private func listenForCalls() {
         joinCall()
         watch = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            if let self, self.engine == nil { self.openAgain() }
             self?.joinCall()
             if #available(macOS 14.2, *) { (self?.other as? SystemAudio)?.drain() }
         }
@@ -168,7 +176,7 @@ final class Recorder {
         watch?.invalidate()
         watch = nil
         close()
-        lock.lock(); let mic = samples; lock.unlock()
+        lock.lock(); let mic = samples; samples = []; lock.unlock()   // nothing said stays here until the next recording
         guard #available(macOS 14.2, *), let call = other as? SystemAudio else { return mic }
         other = nil
         return mixCall(mic, micStarted: started, call.stop(), otherStarted: call.started)
@@ -187,6 +195,21 @@ func notBluetooth() -> AudioDeviceID? {
     }
     func transport(_ d: AudioDeviceID) -> UInt32 { var t: UInt32 = 0; _ = get(d, kAudioDevicePropertyTransportType, &t); return t }
     func bluetooth(_ d: AudioDeviceID) -> Bool { [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport(d)) }
+    // A microphone a person can speak into: a virtual input (a meeting app's, BlackHole) and STT's own aggregate of a call
+    // give silence or somebody else's voice, and a closed lid cuts the built-in one off in hardware.
+    let lidClosed: Bool = {
+        let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        guard root != 0 else { return false }
+        defer { IOObjectRelease(root) }
+        return IORegistryEntryCreateCFProperty(root, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? Bool ?? false
+    }()
+    func real(_ d: AudioDeviceID) -> Bool {
+        switch transport(d) {
+        case kAudioDeviceTransportTypeBuiltIn: return !lidClosed
+        case kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypePCI, kAudioDeviceTransportTypeFireWire: return true
+        default: return false
+        }
+    }
     var current = AudioDeviceID(0)
     guard get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, &current), bluetooth(current) else { return nil }
     var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
@@ -197,7 +220,7 @@ func notBluetooth() -> AudioDeviceID? {
     let inputs = ids.filter { d in
         var s = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
         var n: UInt32 = 0
-        return AudioObjectGetPropertyDataSize(d, &s, 0, nil, &n) == noErr && n > 0 && !bluetooth(d)
+        return AudioObjectGetPropertyDataSize(d, &s, 0, nil, &n) == noErr && n > 0 && real(d)
     }
     return inputs.first { transport($0) == kAudioDeviceTransportTypeBuiltIn } ?? inputs.first
 }
@@ -251,7 +274,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 let active = !stopped
                 let p = port
                 lock.unlock()
-                if active, let p { CGEvent.tapEnable(tap: p, enable: true) }
+                // Not after Accessibility was taken away: a tap switched on again without it can stop the whole keyboard.
+                if active, let p, AXIsProcessTrusted() { CGEvent.tapEnable(tap: p, enable: true) }
                 return Unmanaged.passUnretained(event)
             }
             guard type == .keyDown || type == .keyUp else { return Unmanaged.passUnretained(event) }
@@ -280,6 +304,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 if wasShortcut { dispatch(.released) }
                 return nil
             }
+            // The key held on after ⌥⌘ were let go goes on repeating: a plain Space by then, and it is still the shortcut's.
+            if repeated, key == swallowUp { return nil }
             if s.capturingShortcut {
                 swallowUp = key
                 swallowIsShortcut = false
@@ -481,6 +507,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             MainActor.assumeIsolated { self?.changedElsewhere(keys) }
         }
         setUpShelf()
+        // And every hour: the period runs out for one who does not dictate too.
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { History.shared.purge(); Shelf.shared.reload() } }.tolerance = 600
         History.shared.purge()   // what the keep setting no longer allows, also after a change on another device
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
         // background (Open at Login) with nothing to say.
@@ -567,8 +595,23 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             window?.unregister()
             window?.refresh()
             syncTapState()
+            watchTrust()
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.tryTap() }
+        }
+    }
+
+    // It can be taken away while STT runs too (switched off and on in System Settings): the tap is dead or worse then, so the
+    // Carbon key comes back and the wait for the grant begins again.
+    private func watchTrust() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.keyTap != nil else { return }
+            if AXIsProcessTrusted() { self.watchTrust(); return }
+            self.keyTap?.stop()
+            self.keyTap = nil
+            if let w = self.window { w.tapOwnsKeys = false; _ = w.register(w.shortcut); w.refresh() }
+            self.syncTapState()
+            self.tryTap()
         }
     }
 
@@ -676,6 +719,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             t.state = UserDefaults.standard.object(forKey: key) as? Bool ?? standard ? .on : .off
             t.target = self; t.action = #selector(switched(_:))
             t.refusesFirstResponder = true
+            t.setAccessibilityLabel(s)
             row.addSubview(t)
             switches[key] = (t, standard)
         }
@@ -1010,11 +1054,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             cancel()   // there is nothing in it
             handOut("")
             // On the next turn of the run loop: a timer doesn't fire again while its own call runs an alert.
-            DispatchQueue.main.async { self.noSoundAlert(name) }
+            noSoundAlert(name)
         }
     }
 
-    private func noSoundAlert(_ name: String) {
+    private func noSoundAlert(_ name: String) { afterThisBlock { self.showNoSound(name) } }
+    private func showNoSound(_ name: String) {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = String(format: L("No sound from “%@”"), name)
@@ -1102,19 +1147,21 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 noSoundAlert(name)
                 return
             }
-            transcribe(pcm, recording: recordingNumber)
+            transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled())
         }
     }
 
     // The recording exists only here, in memory, and goes when this ends. If recognition fails it can be tried again.
-    func transcribe(_ pcm: [Float], recording: Int) {
+    func transcribe(_ pcm: [Float], recording: Int, secret: Bool) {
         let engine = self.engine
+        dictating += 1
         engine.queue.async {
             do {
                 let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
-                    let delivered = self.deliver(text)
+                    self.dictating -= 1
+                    let delivered = self.deliver(text, secret: secret)
                     self.handOut(delivered ? text : "")
                     Shelf.shared.phase = .idle
                     // Not kept when a password field withheld it: it may be a password said aloud.
@@ -1123,8 +1170,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 }
             } catch {
                 DispatchQueue.main.async {
+                    self.dictating -= 1
                     self.handOut("")
                     Shelf.shared.phase = .idle
+                    afterThisBlock {
                     let a = NSAlert()
                     a.messageText = L("Transcription failed")
                     a.informativeText = "\(error)"
@@ -1133,11 +1182,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     a.addButton(withTitle: "OK")
                     NSApp.activate(ignoringOtherApps: true)
                     switch a.runModal() {
-                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording)
+                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, secret: secret)
                     case .alertSecondButtonReturn:
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("\(L("Transcription failed"))\n\(error)", forType: .string)
                     default: break
+                    }
                     }
                 }
             }
@@ -1313,14 +1363,17 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // A password field is in front (macOS's Secure Input is on): the text is neither pasted nor left on the clipboard,
     // where any app could read it. The alert says so, since nothing else would show that the dictation went nowhere.
     // Some apps hold Secure Input for a while after their password field (a terminal's Secure Keyboard Entry too).
-    @discardableResult func deliver(_ text: String) -> Bool {
+    // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
+    @discardableResult func deliver(_ text: String, secret: Bool) -> Bool {
         guard !text.isEmpty else { return false }
-        if IsSecureEventInputEnabled() {
-            let a = NSAlert()
-            a.messageText = L("A password field is active")
-            a.informativeText = L("The text was not pasted or copied.")
-            NSApp.activate(ignoringOtherApps: true)
-            a.runModal()
+        if secret || IsSecureEventInputEnabled() {
+            afterThisBlock {
+                let a = NSAlert()
+                a.messageText = L("A password field is active")
+                a.informativeText = L("The text was not pasted or copied.")
+                NSApp.activate(ignoringOtherApps: true)
+                a.runModal()
+            }
             return false
         }
         let copy = isOn("copyText", true)
@@ -1361,7 +1414,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var restore: (items: [NSPasteboardItem], count: Int)?
 
     func borrowClipboard(_ text: String) {
-        let saved = restore?.items ?? (pasteboard.pasteboardItems ?? []).map { item in
+        let kept = restore.flatMap { $0.count == pasteboard.changeCount ? $0.items : nil }   // a copy made since is the person's
+        let saved = kept ?? (pasteboard.pasteboardItems ?? []).map { item in
             let copy = NSPasteboardItem()
             for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
             return copy
@@ -1379,6 +1433,27 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
+    // MARK: quitting
+
+    // Quit, a log-out or an update in the middle of a dictation: what was said is written first. At most two minutes, and
+    // a file being transcribed is not waited for.
+    var dictating = 0   // dictations whose text is being made
+    func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        if recording { finish() }
+        func done() -> Bool { !stopping && dictating == 0 && restore == nil }
+        guard !done() else { return .terminateNow }
+        let end = Date().addingTimeInterval(120)
+        let t = Timer(timeInterval: 0.2, repeats: true) { t in
+            MainActor.assumeIsolated {
+                guard done() || Date() > end else { return }
+                t.invalidate()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        return .terminateLater
+    }
+
     static func pressPaste() {
         let src = CGEventSource(stateID: .hidSystemState)
         let v = CGKeyCode(keyCode(of: "v"))
@@ -1389,7 +1464,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
-    func settingsAlert(_ text: String, _ pane: String) {
+    func settingsAlert(_ text: String, _ pane: String) { afterThisBlock { self.showSettingsAlert(text, pane) } }
+    private func showSettingsAlert(_ text: String, _ pane: String) {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.messageText = text
@@ -1463,6 +1539,8 @@ private func create(_ folder: Int32, _ name: String, _ body: String) throws {
 
 @main struct Main {
     static func main() {
+        // ggml keeps a thread that wakes 200 times a second for as long as the Metal device lives (macOS 15+), idle or not.
+        setenv("GGML_METAL_NO_RESIDENCY", "1", 1)
         Transcribe.disableLogging()
         let args = CommandLine.arguments
         // The command line (cli.swift) exits when it is one; the app goes on otherwise.

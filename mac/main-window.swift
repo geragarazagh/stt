@@ -535,7 +535,7 @@ struct PlayerBar: View {
     var body: some View {
         VStack(spacing: 6) {
             Slider(value: Binding(get: { player.time }, set: { player.seek($0) }), in: 0...max(player.duration, 0.01))
-                .controlSize(.small)
+                .controlSize(.small).accessibilityLabel(L("Position")).accessibilityValue(length(player.time))
             HStack {
                 Text(length(player.time)).monospacedDigit()
                 Spacer()
@@ -545,12 +545,12 @@ struct PlayerBar: View {
             ZStack {
                 HStack(spacing: 26) {
                     Button { player.seek(player.time - 15) } label: { Image(systemName: "gobackward.15") }
-                        .help(L("Back 15 Seconds"))
+                        .help(L("Back 15 Seconds")).accessibilityLabel(L("Back 15 Seconds"))
                     Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").font(.title2) }
                         .keyboardShortcut(.space, modifiers: [])
-                        .help(L(player.playing ? "Pause" : "Play"))
+                        .help(L(player.playing ? "Pause" : "Play")).accessibilityLabel(L(player.playing ? "Pause" : "Play"))
                     Button { player.seek(player.time + 15) } label: { Image(systemName: "goforward.15") }
-                        .help(L("Forward 15 Seconds"))
+                        .help(L("Forward 15 Seconds")).accessibilityLabel(L("Forward 15 Seconds"))
                 }
                 .buttonStyle(.borderless).font(.title3)
                 HStack { Text(model).font(.caption).foregroundStyle(.secondary); Spacer() }
@@ -571,6 +571,7 @@ struct RecordBar: View {
                     Button { shelf.cancel() } label: { Image(systemName: "xmark.circle.fill").font(.title3) }
                         .buttonStyle(.borderless).foregroundStyle(.secondary)
                         .disabled(shelf.phase != .recording).help(L("Cancel Recording"))
+                        .accessibilityLabel(L("Cancel Recording"))
                     Spacer()
                     Clock(started: shelf.started, stopped: shelf.stopped)
                     Spacer()
@@ -580,6 +581,7 @@ struct RecordBar: View {
             }
             Button { shelf.record() } label: { Ring(phase: shelf.phase) }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L(shelf.phase == .recording ? "Stop Recording" : shelf.phase == .transcribing ? "Transcribing…" : "Record"))
                 .disabled(shelf.phase == .transcribing)
                 .help(shelf.phase == .recording ? L("Stop Recording") : L("Record") + " " + shelf.hotKey())
         }
