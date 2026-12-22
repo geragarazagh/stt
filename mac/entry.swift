@@ -45,7 +45,7 @@ final class Recorder {
         var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
         var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) == noErr, device != kAudioObjectUnknown else { throw noInput }
-        lock.lock(); samples = []; lock.unlock()
+        lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
         started = Date()
         try open()
         listenForCalls()
@@ -119,6 +119,28 @@ final class Recorder {
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
+    }
+
+    // Whether the microphone gives any sound (shared/silence.swift). In a call the person's own voice may be missing and the
+    // other side is what matters (call.swift), so a call always counts as heard.
+    private var silence = SilenceWatch()
+    func listening() -> Listening {
+        if other != nil { return .heard }
+        lock.lock(); defer { lock.unlock() }
+        return silence.look(samples, seconds: Date().timeIntervalSince(started))
+    }
+
+    // The name of the microphone a recording takes, as System Settings shows it.
+    static func microphoneName() -> String {
+        var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        if let other = notBluetooth() { device = other }
+        else if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &device) != noErr { return L("the microphone") }
+        a.mSelector = kAudioObjectPropertyName
+        var name: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(device, &a, 0, nil, &size, &name) == noErr, let name else { return L("the microphone") }
+        return name.takeRetainedValue() as String
     }
 
     // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
@@ -944,6 +966,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             recording = true
             pressedAt = Date()
             showRecording()
+            silenceTimer?.invalidate()
+            silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkMicrophone() }
+            }
         } catch {
             soundBack()
             report(L("Recording failed"), (error as NSError).domain == "STT" ? error.localizedDescription : "\(error)")
@@ -958,6 +984,35 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func soundBack() {
         mute.off()
         media.resume()
+    }
+
+    // A microphone that gives nothing is said after 3 seconds, not found out after a long dictation that left no text.
+    var silenceTimer: Timer?
+    private func checkMicrophone() {
+        guard recording else { silenceTimer?.invalidate(); return }
+        switch recorder.listening() {
+        case .waiting: break
+        case .heard: silenceTimer?.invalidate()
+        case .nothing:
+            silenceTimer?.invalidate()
+            let name = Recorder.microphoneName()   // before the stop, while it is the one in use
+            cancel()   // there is nothing in it
+            handOut("")
+            // On the next turn of the run loop: a timer doesn't fire again while its own call runs an alert.
+            DispatchQueue.main.async { self.noSoundAlert(name) }
+        }
+    }
+
+    private func noSoundAlert(_ name: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = String(format: L("No sound from “%@”"), name)
+        a.informativeText = L("Nothing was recorded. Check the input device and its input volume in Sound settings.")
+        a.addButton(withTitle: L("Open Sound Settings"))
+        a.addButton(withTitle: "OK")
+        if a.runModal() == .alertFirstButtonReturn, let u = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension?input") {
+            NSWorkspace.shared.open(u)
+        }
     }
 
     func cancel() {
@@ -981,8 +1036,18 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         Shelf.shared.stopped = Date(); Shelf.shared.phase = .transcribing
         DispatchQueue.main.asyncAfter(deadline: .now() + tailSeconds) { [self] in
             stopping = false
+            silenceTimer?.invalidate()
+            // Stopped before the 3 seconds were over (a short phrase with the key held), and not a sound came in it.
+            let seconds = Date().timeIntervalSince(Shelf.shared.started)
+            let dead = seconds >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             let pcm = recorder.stop()
             soundBack()
+            if dead {
+                handOut("")
+                Shelf.shared.phase = .idle
+                noSoundAlert(name)
+                return
+            }
             transcribe(pcm)
         }
     }
