@@ -459,7 +459,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         mute.recoverAfterCrash()
         removeRetiredModels()
         // A .part file lives only while the app runs; a crash can leave one behind.
-        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
         window = AppWindow(name: "STT", github: "https://github.com/geragarazagh/stt",
                            defaultShortcut: Shortcut(key: kVK_Space, mods: cmdKey | optionKey),
                            defaultCancel: Shortcut(key: kVK_Escape, mods: cmdKey), above: chooserRows(), extra: settingsRows(),
@@ -599,7 +599,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if recording || stopping { _ = recorder.stop(); soundBack() }
         control.stop()
         download?.cancel()
-        for m in models { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
+        for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
         // A file being transcribed stops at its next piece: the sync below would otherwise wait for the whole file.
         fileJob?.stop()
         engine.queue.sync { engine.release() }
@@ -786,9 +786,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             picker.lastItem?.action = #selector(showFolder)
             picker.lastItem?.target = self
         }
-        for (i, m) in models.enumerated() where m.isHere {
+        for m in models where m.isHere {
             picker.addItem(withTitle: String(format: L("Delete %@…"), m.title))
-            picker.lastItem?.tag = i
+            picker.lastItem?.identifier = NSUserInterfaceItemIdentifier(m.id)   // not its place: the list may change under an open menu
             picker.lastItem?.action = #selector(deleteModel(_:))
             picker.lastItem?.target = self
         }
@@ -916,7 +916,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     @objc func deleteModel(_ item: NSMenuItem) {
         defer { rebuildMenu() }
-        let m = models[item.tag]
+        guard let m = models.first(where: { $0.id == item.identifier?.rawValue }) else { return }
         let answer = alert(String(format: L("Delete %@?"), m.title), sizeText(m.size), [L("Delete"), L("Cancel")])
         guard answer == .alertFirstButtonReturn else { return }
         if m.id == current?.id {

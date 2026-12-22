@@ -6,13 +6,13 @@ A windowless edition with the same function, every setting and history action a 
 
 ## Architecture
 
-- `shared/engine.swift` — Silero VAD + `transcribe.cpp` inference, Whisper prompt token budgeting, stall/garbage re-decode, subtitle-credit & filler filters, `printable()`.
+- `shared/engine.swift` — Silero VAD + `transcribe.cpp` inference, prompt token budgeting, stall/garbage re-decode, subtitle-credit & filler filters, `printable()`.
 - `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation; test: `tests/paragraphs`).
 - `shared/silence.swift` — `SilenceWatch`: a microphone that gives nothing is said after 3 s of a recording (test: `tests/silent-microphone`).
 - `shared/dictionary.swift` — built-in `presetWords` (24) and `presetPairs` (104), `Words` storage + `add`/`remove` validation (`Words.problem`), case-aware Cyrillic replacement engine `replace()`.
 - `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`, `historyKeep`).
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.
-- `shared/models.swift` — pinned GGUF models (Whisper, Parakeet; retired ones deleted at launch) with SHA-256 and Hugging Face revision hashes.
+- `shared/models.swift` — pinned GGUF models with addresses and SHA-256 (a superseded one stays listed while its file is on the Mac; retired ones are deleted at launch).
 - `shared/intents.swift` — Shortcuts App Intents (Record, Start Recording, Stop Recording, Transcribe File).
 - `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`; restarted when a call reconfigures the microphone), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
 - `mac/call.swift` — calls: `inCall()` (another process using the microphone and output at once, macOS 14.2+), `SystemAudio` (a Core Audio process tap of all output except STT, «System Audio Recording Only»), mixed with the microphone; no voice processing in STT, and in a call STT neither mutes nor pauses anything.
