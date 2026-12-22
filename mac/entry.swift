@@ -35,12 +35,16 @@ final class Recorder {
     private var started = Date()
     private var startedUp = ProcessInfo.processInfo.systemUptime   // the same moment on a clock that stands still while the Mac sleeps
     private var other: AnyObject?   // SystemAudio, macOS 14.2+
+    private var otherRefused = 0
+    private var lostSince: TimeInterval?, lostSaid = false
+    var onLost: (() -> Void)?   // the microphone went away under a recording and none has come in its place
     private var watch: Timer?
     private var changed: NSObjectProtocol?
     var onCall: (() -> Void)?   // a call found while recording, so the sound the person hears is not left muted
 
     func start() throws {
         lock.lock(); samples = []; silence = SilenceWatch(); lock.unlock()
+        otherRefused = 0; lostSince = nil
         started = Date(); startedUp = ProcessInfo.processInfo.systemUptime
         try open()
         listenForCalls()
@@ -100,7 +104,13 @@ final class Recorder {
         let due = Int((ProcessInfo.processInfo.systemUptime - startedUp) * 16000)
         if samples.count < due { samples += [Float](repeating: 0, count: due - samples.count) }
         lock.unlock()
-        try? open()
+        do { try open(); lostSince = nil } catch {
+            // Every quarter of a second, and the person goes on speaking to nothing: said once, a device that only settles
+            // needs less than this.
+            let now = ProcessInfo.processInfo.systemUptime
+            if lostSince == nil { lostSince = now; lostSaid = false }
+            if !lostSaid, now - (lostSince ?? now) >= 2 { lostSaid = true; onLost?() }
+        }
         joinCall()
     }
 
@@ -108,17 +118,20 @@ final class Recorder {
     // its first words included.
     private func listenForCalls() {
         joinCall()
-        watch = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let t = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             if let self, self.engine == nil { self.openAgain() }
             self?.joinCall()
             if #available(macOS 14.2, *) { (self?.other as? SystemAudio)?.drain() }
         }
+        RunLoop.main.add(t, forMode: .common)   // an open menu or alert holds the default mode's timers, not the sound
+        watch = t
     }
 
     private func joinCall() {
-        guard other == nil, #available(macOS 14.2, *), inCall() else { return }
+        guard other == nil, otherRefused < 4, #available(macOS 14.2, *), inCall() else { return }
+        onCall?()   // before the tap: a call is not left muted because its sound cannot be recorded
         other = try? SystemAudio()
-        if other != nil { onCall?() }
+        if other == nil { otherRefused += 1 }   // no permission: asked for again and again it stays refused
     }
 
     private func close() {
@@ -157,6 +170,12 @@ final class Recorder {
         guard other == nil else { return nil }
         lock.lock(); defer { lock.unlock() }
         return samples.count - start >= atLeast ? Array(samples[start...]) : nil
+    }
+
+    // The microphone's own sound from sample `start` on, for the copy on disk (unfinished.swift).
+    func since(_ start: Int) -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        return samples.count > start ? Array(samples[start...]) : []
     }
 
     // How loud the last 50 ms were, 0...1 (decibels, -55..-5 dB, as the iPhone's wave), for the running wave.
@@ -241,8 +260,8 @@ struct KeyTapState: Equatable, Sendable {
 }
 
 enum KeyTapAction: Sendable {
-    case pressed
-    case released
+    case pressed(at: TimeInterval)    // the system's uptime when the key moved, not when the main thread got round to it
+    case released(at: TimeInterval)
     case cancel
     case recorded(key: Int, mods: Int)
 }
@@ -301,11 +320,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 let wasShortcut = swallowIsShortcut
                 swallowUp = -1
                 swallowIsShortcut = false
-                if wasShortcut { dispatch(.released) }
+                if wasShortcut { dispatch(.released(at: ProcessInfo.processInfo.systemUptime)) }
                 return nil
             }
             // The key held on after ⌥⌘ were let go goes on repeating: a plain Space by then, and it is still the shortcut's.
             if repeated, key == swallowUp { return nil }
+            // A fresh press of it: its key-up went by unheard (a password field was active), and is waited for no more, or
+            // the key's next ordinary letting go would end a recording.
+            if key == swallowUp { swallowUp = -1; swallowIsShortcut = false }
             if s.capturingShortcut {
                 swallowUp = key
                 swallowIsShortcut = false
@@ -313,7 +335,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 return nil
             }
             if key == s.shortcut.key && mods == s.shortcut.mods {
-                if !repeated { dispatch(.pressed) }
+                if !repeated { dispatch(.pressed(at: ProcessInfo.processInfo.systemUptime)) }
                 swallowUp = key
                 swallowIsShortcut = true
                 return nil
@@ -460,7 +482,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     let media = Media()
     var recording = false { didSet { syncTapState() } }
     var keyTap: KeyTap?
-    var pressedAt: Date?
+    var pressedAt: TimeInterval?   // uptime
+    var starting = false, releasedAt: TimeInterval?   // let go while the recording was still being started
     var window: AppWindow?
     var main: MainWindow?
     var levelTimer: Timer?
@@ -510,6 +533,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // And every hour: the period runs out for one who does not dictate too.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { History.shared.purge(); Shelf.shared.reload() } }.tolerance = 600
         History.shared.purge()   // what the keep setting no longer allows, also after a change on another device
+        if History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language")) > 0 { Shelf.shared.reload() }
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
         // background (Open at Login) with nothing to say.
         if let m = current {
@@ -617,10 +641,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     private func handleTapAction(_ action: KeyTapAction) {
         switch action {
-        case .pressed:
-            pressed()
-        case .released:
-            released()
+        case .pressed(let at):
+            pressed(at: at)
+        case .released(let at):
+            released(at: at)
         case .cancel:
             cancel()
         case .recorded(let key, let mods):
@@ -636,10 +660,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     func applicationWillTerminate(_ n: Notification) {
+        quitting.now = true
         RecordingOrder.shared.set(cancelKey: nil)
         keyTap?.stop()
         keyTap = nil
-        if recording || stopping { _ = recorder.stop(); soundBack() }
+        if recording || stopping { unfinished?.replace(recorder.stop()); soundBack() }   // found again at the next launch
+        unfinished?.settle()
         control.stop()
         download?.cancel()
         for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
@@ -663,6 +689,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         label(L("Model"), 53)
         picker.frame = NSRect(x: 340 - 20 - 160, y: 48, width: 160, height: 26)
         picker.target = self; picker.action = #selector(picked)
+        picker.setAccessibilityLabel(L("Model")); languagePicker.setAccessibilityLabel(L("Language")); keepPicker.setAccessibilityLabel(L("History"))
         picker.refusesFirstResponder = true
         row.addSubview(picker)
         label(L("Language"), 23)
@@ -736,6 +763,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             label(s, y + 5)
             b.title = title
             b.frame = NSRect(x: 340 - 20 - 160, y: y, width: 160, height: 28)
+            b.setAccessibilityLabel("\(s), \(title)")
             b.bezelStyle = .rounded
             b.target = self; b.action = selector
             b.refusesFirstResponder = true
@@ -999,9 +1027,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // both habits work with no setting. 0.5 s: long enough that an ordinary press never counts as a hold.
     let holdSeconds = 0.5
 
-    func pressed() {
+    func pressed(at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if recording { finish(); return }
-        if stopping { return }
+        if stopping || starting { return }   // asking what plays runs the run loop, and a second press came in under the first
         guard current != nil else { window?.show(); return }   // or the words would be lost for want of a model
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: break
@@ -1011,14 +1039,23 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             return
         }
         // In a call STT touches no sound at all (call.swift): no mute, no pause, so the call goes on as it was.
+        starting = true; releasedAt = nil
+        defer {
+            starting = false
+            if let r = releasedAt { releasedAt = nil; released(at: r) }
+        }
         let call = inCall()
         if isOn("pauseMedia") && !call { media.stop() }
         if isOn("mute") && !call { mute.on() }
         recorder.onCall = { [weak self] in self?.mute.off(); self?.media.forget() }
+        recorder.onLost = {
+            NSSound.beep()   // the microphone is gone, so nothing records it
+            afterThisBlock { report(L("The microphone is gone"), L("What is said now is not recorded. STT goes on as soon as one is connected.")) }
+        }
         do {
             try recorder.start()
             recording = true
-            pressedAt = Date()
+            pressedAt = at
             showRecording()
             silenceTimer?.invalidate()
             silenceTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -1031,9 +1068,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
-    func released() {
-        defer { pressedAt = nil }
-        if recording, let t = pressedAt, Date().timeIntervalSince(t) >= holdSeconds { finish() }
+    func released(at: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        defer { if !starting { pressedAt = nil } }
+        if starting { releasedAt = at; return }
+        if recording, let t = pressedAt, at - t >= holdSeconds { finish() }
     }
 
     func soundBack() {
@@ -1051,7 +1089,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case .nothing:
             silenceTimer?.invalidate()
             let name = Recorder.microphoneName()   // before the stop, while it is the one in use
-            cancel()   // there is nothing in it
+            cancel(keep: false)   // there is nothing in it
             handOut("")
             // On the next turn of the run loop: a timer doesn't fire again while its own call runs an alert.
             noSoundAlert(name)
@@ -1077,12 +1115,33 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var recordingNumber = 0, readTo = 0, lookedAt = 0, looking = false
     var aheadTimer: Timer?
 
+    // The copy on disk of the dictation being said (shared/unfinished.swift), and how much of the sound it has.
+    var unfinished: Unfinished?, unfinishedTo = 0
+    private func writeDown() {
+        guard recording, let u = unfinished else { return }
+        if IsSecureEventInputEnabled() { u.discard(); unfinished = nil; return }   // a password field: nothing said now is kept
+        let more = recorder.since(unfinishedTo)
+        unfinishedTo += more.count
+        u.append(more)
+    }
+    // The recording has ended: the whole of it, until its text is made.
+    private func writtenDown(_ pcm: [Float]) -> Unfinished? {
+        let u = unfinished
+        unfinished = nil
+        if IsSecureEventInputEnabled() { u?.discard(); return nil }
+        u?.replace(pcm)
+        return u
+    }
+
     func startReadingAhead() {
         recordingNumber += 1; readTo = 0; lookedAt = 0; looking = false
         aheadTimer?.invalidate()
-        aheadTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.readAhead() }
+        unfinished = History.shared.keep == .never ? nil : Unfinished(); unfinishedTo = 0
+        let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.writeDown(); self?.readAhead() }
         }
+        RunLoop.main.add(t, forMode: .common)
+        aheadTimer = t
     }
 
     private func readAhead() {
@@ -1106,17 +1165,18 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         engine.queue.async { engine.forgetAhead() }
     }
 
-    func cancel() {
+    func cancel(keep: Bool = true) {
         guard recording else { return }
         recording = false
         stopReadingAhead(forget: true)
-        let pcm = recorder.stop()
+        let pcm = recorder.stop(), saved = writtenDown(pcm)
+        defer { saved?.discard() }
         soundBack()
         levelTimer?.invalidate()
-        Shelf.shared.phase = .idle
+        settlePhase()
         // To Recently Deleted, as anything else thrown away (history.swift, addCancelled); never what was said while a
         // password field is active, which is not kept either when it is not cancelled (deliver).
-        if !IsSecureEventInputEnabled(), History.shared.addCancelled(samples: pcm, model: current?.id ?? "",
+        if keep, !IsSecureEventInputEnabled(), History.shared.addCancelled(samples: pcm, model: current?.id ?? "",
                                                                      language: UserDefaults.standard.string(forKey: "language")) != nil {
             Shelf.shared.reload()
         }
@@ -1139,40 +1199,55 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let seconds = Date().timeIntervalSince(Shelf.shared.started)
             let dead = seconds >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let pcm = recorder.stop()
+            let pcm = recorder.stop(), saved = writtenDown(pcm)
             soundBack()
             if dead {
+                saved?.discard()
                 handOut("")
-                Shelf.shared.phase = .idle
+                settlePhase()
                 noSoundAlert(name)
                 return
             }
-            transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled())
+            transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), saved: saved, waiters: takeWaiters())
         }
     }
 
-    // The recording exists only here, in memory, and goes when this ends. If recognition fails it can be tried again.
-    func transcribe(_ pcm: [Float], recording: Int, secret: Bool) {
-        let engine = self.engine
+    // What the window shows when something has ended: the text of an earlier dictation may land while the next is being said,
+    // and the window called that one «not recording» with the microphone on.
+    private func settlePhase() {
+        guard !recording, !stopping else { return }
+        Shelf.shared.phase = dictating > 0 ? .transcribing : .idle
+    }
+
+    // The recording is here and in its copy on disk (`saved`), and both go when this ends. If recognition fails it can be
+    // tried again; left at that, its sound waits in Recently Deleted.
+    func transcribe(_ pcm: [Float], recording: Int, secret: Bool, saved: Unfinished?, waiters: [(String) -> Void]) {
+        // The model and language that make the text, not those chosen by the time it lands.
+        let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         dictating += 1
         engine.queue.async {
             do {
+                if !engine.loaded, let m { try engine.load(path: m.path.path) }   // it did not load at launch: once more, for the words said
                 let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
-                    self.dictating -= 1
                     let delivered = self.deliver(text, secret: secret)
-                    self.handOut(delivered ? text : "")
-                    Shelf.shared.phase = .idle
+                    self.handOut(delivered ? text : "", to: waiters)
+                    // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
+                    if text.isEmpty, !secret, !IsSecureEventInputEnabled(), pcm.count >= 5 * 16000,
+                       History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language) != nil { Shelf.shared.reload() }
                     // Not kept when a password field withheld it: it may be a password said aloud.
-                    if delivered, let r = History.shared.add(text: text, samples: pcm, model: self.current?.id ?? "",
-                                                  language: UserDefaults.standard.string(forKey: "language")) { Shelf.shared.added(r) }
+                    History.shared.add(text: delivered ? text : "", samples: pcm, model: m?.id ?? "", language: language) { r in
+                        saved?.discard()
+                        self.dictating -= 1
+                        self.settlePhase()
+                        if let r { Shelf.shared.added(r) }
+                    }
                 }
             } catch {
                 DispatchQueue.main.async {
                     self.dictating -= 1
-                    self.handOut("")
-                    Shelf.shared.phase = .idle
+                    self.settlePhase()
                     afterThisBlock {
                     let a = NSAlert()
                     a.messageText = L("Transcription failed")
@@ -1182,12 +1257,15 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     a.addButton(withTitle: "OK")
                     NSApp.activate(ignoringOtherApps: true)
                     switch a.runModal() {
-                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, secret: secret)
+                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, secret: secret, saved: saved, waiters: waiters); return
                     case .alertSecondButtonReturn:
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("\(L("Transcription failed"))\n\(error)", forType: .string)
                     default: break
                     }
+                    self.handOut("", to: waiters)
+                    if !secret, History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language) != nil { Shelf.shared.reload() }
+                    saved?.discard()
                     }
                 }
             }
@@ -1198,9 +1276,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     // What a Stop Recording action waits for: the text of the recording it stopped.
     var textWaiters: [(String) -> Void] = []
-    func handOut(_ text: String) { let w = textWaiters; textWaiters = []; for f in w { f(text) } }
+    func handOut(_ text: String) { handOut(text, to: takeWaiters()) }
+    // Taken when their recording ends: the text of an earlier one, still being made, is not theirs.
+    func takeWaiters() -> [(String) -> Void] { defer { textWaiters = [] }; return textWaiters }
+    func handOut(_ text: String, to w: [(String) -> Void]) { for f in w { f(text) } }
 
     var isRecording: Bool { recording || stopping }
+    var isStopping: Bool { stopping }
 
     // As a press of the key, when nothing is recording yet. nil: recording.
     func startFromOutside() -> LocalizedStringResource? {
@@ -1221,11 +1303,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     func transcribeForShortcut(_ url: URL) async -> Result<String, Error> {
         guard current != nil else { return .failure(Failure.noModel) }
-        let engine = self.engine
+        let engine = self.engine, quitting = self.quitting
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
                 do {
-                    let r = try engine.transcribeTimed(try readMedia(url))
+                    let r = try engine.transcribeTimed(try readMedia(url)) { _ in !quitting.now }
                     c.resume(returning: .success(paragraphs(r.text, r.cues)))
                 } catch { c.resume(returning: .failure(error)) }
             }
@@ -1341,6 +1423,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let stopped = fileJob?.goOn == false
         // Files dropped after Cancel, while the stopped job was still ending, are a new job: they were thrown away with it.
         if stopped, !fileQueue.isEmpty {
+            if written.count < texts.count {   // a text whose .txt could not be written is nowhere else
+                pasteboard.clearContents()
+                pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string)
+            }
             fileJob = nil; fileCount = fileQueue.count; written = []; texts = []; failures = []
             return nextFile(FileJob())
         }
@@ -1376,13 +1462,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             return false
         }
-        let copy = isOn("copyText", true)
+        var copy = isOn("copyText", true)
         // STT's main window in front (a recording started with its button, or the key pressed over it): ⌘V would land in
         // the open recording's text. The text is in the history (and on the clipboard with Copy Text). Its other windows
         // take the paste like any app's (a word said into the Dictionary window, his case of 2026-11-11).
         let ownWindow = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             && main?.window != nil && NSApp.keyWindow === main?.window
         let paste = pasteboard == .general && isOn("paste", true) && !ownWindow
+        if ownWindow && History.shared.keep == .never { copy = true }   // no history to find it in either: the one place left
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
             restore = nil
@@ -1420,9 +1507,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             for type in item.types { if let data = item.data(forType: type) { copy.setData(data, forType: type) } }
             return copy
         }
+        // Something is there and none of it could be read (macOS 15.4+ lets a person refuse it): it is not wiped at the end.
+        let unread = !saved.isEmpty && saved.allSatisfy(\.types.isEmpty)
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let count = pasteboard.changeCount
+        if unread { return }
         restore = (saved, count)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
             guard let r = restore, r.count == count else { return }
@@ -1438,6 +1528,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // Quit, a log-out or an update in the middle of a dictation: what was said is written first. At most two minutes, and
     // a file being transcribed is not waited for.
     var dictating = 0   // dictations whose text is being made
+    // A shortcut's file is read between pieces only while STT stays: quitting waited for the whole of it.
+    final class Flag: @unchecked Sendable { private let lock = NSLock(); private var on = false
+        var now: Bool { get { lock.lock(); defer { lock.unlock() }; return on } set { lock.lock(); on = newValue; lock.unlock() } } }
+    let quitting = Flag()
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
         if recording { finish() }
         func done() -> Bool { !stopping && dictating == 0 && restore == nil }
@@ -1481,17 +1575,21 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
 // The physical key that types this letter in the person's Latin layout: the V of Cmd-V is elsewhere on Dvorak. Under a
 // non-Latin layout such as Russian, macOS itself maps Command shortcuts through the Latin one, so that is the one to read.
+private let keypad: Set<Int> = [65, 67, 69, 71, 75, 76, 78, 81, 82, 83, 84, 85, 86, 87, 88, 89, 91, 92]   // a MacBook has none of these
 func keyCode(of letter: String, in layout: TISInputSource? = nil) -> Int {
     guard let source = layout ?? TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
           let raw = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return kVK_ANSI_V }
     let data = unsafeBitCast(raw, to: CFData.self)
     let keys = unsafeBitCast(CFDataGetBytePtr(data), to: UnsafePointer<UCKeyboardLayout>.self)
-    for key in 0..<128 {
+    // With ⌘ held first: «Dvorak - QWERTY ⌘» has its V elsewhere then. The main keys, then the digits French has under Shift.
+    for mods in [UInt32(cmdKey >> 8), 0, UInt32(shiftKey >> 8)] {
+    for key in 0..<128 where !keypad.contains(key) {
         var dead: UInt32 = 0, count = 0
         var chars = [UniChar](repeating: 0, count: 4)
-        UCKeyTranslate(keys, UInt16(key), UInt16(kUCKeyActionDown), 0, UInt32(LMGetKbdType()),
+        UCKeyTranslate(keys, UInt16(key), UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
                        OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, 4, &count, &chars)
         if String(utf16CodeUnits: chars, count: count) == letter { return key }
+    }
     }
     return kVK_ANSI_V
 }

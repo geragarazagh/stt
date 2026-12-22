@@ -284,17 +284,19 @@ private func isRunning() -> Bool {
     for (i, path) in paths.enumerated() {
         let url = URL(fileURLWithPath: path)
         guard FileManager.default.isReadableFile(atPath: url.path) else {
-            failed = true; FileHandle.standardError.write("\(path): No such file or no permission to read it\n".data(using: .utf8)!); continue
+            failed = true; FileHandle.standardError.write("\(printable(path)): No such file or no permission to read it\n".data(using: .utf8)!); continue
         }
         do {
             let r = try e.transcribeTimed(try readMedia(url))
-            if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
+            // An empty line and success would pass for a text.
+            guard !r.text.isEmpty else { failed = true; FileHandle.standardError.write(Data("\(printable(path)): No speech found\n".utf8)); continue }
+            if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(printable(path)) <==") }
             print(subtitles ? srt(r.cues) : paragraphs(r.text, r.cues))
             fflush(stdout)   // in order with the errors on standard error
         } catch Failure.noSound {
-            failed = true; FileHandle.standardError.write("\(path): Can’t read sound from this file\n".data(using: .utf8)!)
+            failed = true; FileHandle.standardError.write("\(printable(path)): Can’t read sound from this file\n".data(using: .utf8)!)
         } catch {
-            failed = true; FileHandle.standardError.write("\(path): \(error.localizedDescription)\n".data(using: .utf8)!)
+            failed = true; FileHandle.standardError.write("\(printable(path)): \(error.localizedDescription)\n".data(using: .utf8)!)
         }
     }
     e.release()

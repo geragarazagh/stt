@@ -10,10 +10,11 @@ A windowless edition with the same function, every setting and history action a 
 - `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation; test: `tests/paragraphs`).
 - `shared/silence.swift` — `SilenceWatch`: a microphone that gives nothing is said after 3 s of a recording (test: `tests/silent-microphone`).
 - `shared/dictionary.swift` — built-in `presetWords` (24) and `presetPairs` (104), `Words` storage + `add`/`remove` validation (`Words.problem`), case-aware Cyrillic replacement engine `replace()`.
-- `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`, `historyKeep`).
+- `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`; `historyKeep` stays on each Mac).
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.
 - `shared/models.swift` — pinned GGUF models with addresses and SHA-256 (a superseded one stays listed while its file is on the Mac; retired ones are deleted at launch).
 - `shared/intents.swift` — Shortcuts App Intents (Record, Start Recording, Stop Recording, Transcribe File).
+- `shared/unfinished.swift` — the sound of the dictation being said, on disk until its text is in the history; what a crash left goes to Recently Deleted at the next launch.
 - `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`; restarted when a call reconfigures the microphone), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
 - `mac/call.swift` — calls: `inCall()` (another process using the microphone and output at once, macOS 14.2+), `SystemAudio` (a Core Audio process tap of all output except STT, «System Audio Recording Only»), mixed with the microphone; no voice processing in STT, and in a call STT neither mutes nor pauses anything.
 - `mac/order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when Pixlift records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is Pixlift's `order.swift`, in both repos of each: change all four.
@@ -25,6 +26,7 @@ A windowless edition with the same function, every setting and history action a 
 
 - `./build` — builds ad-hoc signed `STT.app` (Apple Silicon, `-target arm64-apple-macos13.0`). Needs full Xcode in `/Applications/Xcode.app` (or `XCODE_CONTENTS`): the SwiftUI windows use macros whose plugin ships only with Xcode, so Command Line Tools alone cannot build STT.
 - `TEST=1 ./build` — builds isolated `STT Test.app` (`com.geragaraza.stt.test`) with its own defaults, socket, and history folder. Always delete `STT Test.app` before running a release script.
+- `tests/unfinished` — unit test of `shared/unfinished.swift` and the history around it (needs no app).
 - `tests/socket-deadline` — unit test for `readSocket` total-deadline enforcement (needs no app).
 - `tests/synced-dictionary` — unit test for `Store.valid` / `Words.problem` validation (after `./build`, which fetches the engine).
 - `tests/dictionary-command "STT Test.app"` — end-to-end CLI test against a running test copy.
