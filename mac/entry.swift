@@ -1683,7 +1683,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let ownWindow = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             && main?.window != nil && NSApp.keyWindow === main?.window
         let paste = pasteboard == .general && isOn("paste", true) && !ownWindow && !elsewhere
-        if ownWindow && History.shared.keep == .never { copy = true }   // no history to find it in either: the one place left
+        // No history to find it in either, and not pasted: the one place left.
+        if History.shared.keep == .never, !paste { copy = true }
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.
             restore = nil
