@@ -322,7 +322,8 @@ final class AppIconView: NSImageView {
             cancelButton.title = title(cancelKey); cancelButton.state = .off
             cancelButton.setAccessibilityLabel("\(L("Cancel Recording")), \(cancelButton.title)")
         }
-        // macOS keeps this one for itself, and only the event tap, which Accessibility gives, takes it first.
+        // macOS keeps this one for itself, and only the event tap, which Accessibility gives, takes it first. The default key
+        // even with macOS's own shortcut for it switched off: registered without an error, it never comes (measured 2026-11-05).
         status.stringValue = !tapOwnsKeys && (shortcut == standard || takenByMacOS(shortcut)) ? L("Works once Accessibility is allowed") : ""
         refreshLogin()
     }

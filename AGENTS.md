@@ -10,7 +10,7 @@ A windowless edition with the same function, every setting and history action a 
 - `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation).
 - `shared/silence.swift` — `SilenceWatch`: a microphone that gives nothing is said after 3 s of a recording (test: `tests/silent-microphone`).
 - `shared/dictionary.swift` — built-in `presetWords` (24) and `presetPairs` (104), `Words` storage + `add`/`remove` validation (`Words.problem`), case-aware Cyrillic replacement engine `replace()`.
-- `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`; `historyKeep` stays on each Mac).
+- `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync, a Mac's first meeting with the dictionary excepted: it adds to it (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`; `historyKeep` stays on each Mac).
 - `shared/history.swift` — Core Data `History.sqlite` + 16 kHz mono AAC `<uuid>.m4a` files in `~/Library/Application Support/STT/History/`.
 - `shared/models.swift` — pinned GGUF models with addresses and SHA-256 (a superseded one stays listed while its file is on the Mac; retired ones are deleted at launch).
 - `shared/intents.swift` — Shortcuts App Intents (Record, Start Recording, Stop Recording, Transcribe File).

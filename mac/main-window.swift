@@ -51,11 +51,12 @@ import SwiftUI
 
     // A new recording is opened when it lands, but not over something else being done here: a search, several rows picked,
     // Recently Deleted, a text being corrected. One ended in this window always is.
-    var expected = false, searching = false, picked = 0
-    var writing: () -> Bool = { false }
+    // A closed window has nothing being done in it: the newest is what it opens with.
+    var expected = false, byButton = false, searching = false, picked = 0
+    var writing: () -> Bool = { false }, visible: () -> Bool = { false }
     func added(_ r: Recording) {
         defer { expected = false }
-        guard expected || folder == .all && !searching && picked < 2 && !writing() else { reload(); return }
+        guard expected || !visible() || folder == .all && !searching && picked < 2 && !writing() else { reload(); return }
         folder = .all; reload(); newest = r.objectID
     }
 
@@ -165,6 +166,7 @@ final class STTWindow: NSWindow {
         host.view.addSubview(drop)
         window.delegate = self
         Shelf.shared.undo = window.undoManager
+        Shelf.shared.visible = { [weak window] in window?.isVisible == true }
         Shelf.shared.writing = { [weak window] in NSApp.isActive && window?.isKeyWindow == true && (window?.firstResponder as? NSTextView)?.isEditable == true }
         // The width that decides a narrow window (ShelfView). A notification, not windowDidResize: that delegate call never
         // came (measured 2026-12-02, an Accessibility resize and a drag alike), while windowWillResize does.

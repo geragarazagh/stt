@@ -7,7 +7,7 @@ import AVFoundation
 extension App {
     func setUpShelf() {
         let shelf = Shelf.shared
-        shelf.record = { [weak self] in self?.pressed() }
+        shelf.record = { [weak self] in Shelf.shared.byButton = true; self?.pressed() }
         shelf.cancel = { [weak self] in self?.cancel() }
         shelf.settings = { [weak self] in self?.window?.show() }
         shelf.again = { [weak self] r, m in self?.again(r, with: m) }
@@ -250,5 +250,5 @@ extension App {
     }
 
     // ⌘N, as Voice Memos' New Recording: the same as the key.
-    @objc func newRecording() { pressed() }
+    @objc func newRecording() { Shelf.shared.byButton = true; pressed() }
 }
