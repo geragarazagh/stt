@@ -130,13 +130,14 @@ import AppKit
         sv.contentView.scroll(to: NSPoint(x: 0, y: y)); sv.reflectScrolledClipView(sv.contentView)
     }
     // A paste becomes tags, a line or a comma each, as AppKit itself would make them; what is no list of words (a piece over
-    // 100 characters, over 500 pieces) is refused. An article pasted here by mistake was laid out as one tag again and
-    // again and stopped the app for half a minute (found by imp, 2026-12-23). nil refuses; an empty list would hand the
+    // 100 characters) is refused: an article pasted here by mistake was laid out as one tag again and again and stopped the
+    // app for half a minute (found by imp, 2026-12-23). So is a list that would take the field past 200 words: its layout
+    // grows faster than its tags (0.1 s for 160, 0.6 s for 320, at every key). nil refuses; an empty list would hand the
     // paste back to AppKit (measured on 27.2).
     func tokenField(_ t: NSTokenField, readFrom pboard: NSPasteboard) -> [Any]? {
         guard let s = pboard.string(forType: .string) else { return nil }
         let words = s.split { $0 == "," || $0.isNewline }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard !words.isEmpty, words.count <= 500, words.allSatisfy({ $0.utf16.count <= 100 }) else { NSSound.beep(); return nil }
+        guard !words.isEmpty, words.count <= 20 || shownWords.count + words.count <= 200, words.allSatisfy({ $0.utf16.count <= 100 }) else { NSSound.beep(); return nil }
         return words
     }
     // Saved at every change, so a word works in the next dictation without closing the window.
