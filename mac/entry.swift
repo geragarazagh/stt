@@ -1250,6 +1250,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
+    // The longest recording, as from a phone (ambo.swift): a key pressed by accident would otherwise record the room until the
+    // next press and paste hours of it into whatever was in front then. It ends by itself and its text goes into the history.
+    static let mostSeconds = 3.0 * 3600
+    static let nobody: pid_t = -1   // where such a text goes: into no app
+
     // Every 2 s of a recording: with more than a piece of new sound (30 s), the engine reads what is settled of it while
     // the person goes on (engine.swift, readAhead). A short dictation never gets here. One look at a time, and at least
     // 5 s of new sound between two.
@@ -1279,7 +1284,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         aheadTimer?.invalidate()
         unfinished = History.shared.keep == .never ? nil : Unfinished(); unfinishedTo = 0
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.writeDown(); self?.readAhead() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.writeDown(); self.readAhead()
+                if self.recording, self.recorder.seconds >= Self.mostSeconds { self.finish(atLimit: true) }
+            }
         }
         RunLoop.main.add(t, forMode: .common)
         aheadTimer = t
@@ -1365,8 +1374,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         afterThisBlock { report(what, L("What was said after that was not recorded.")) }
     }
 
-    func finish() {
-        let front = Self.front   // at the press: where the person wants the text
+    func finish(atLimit: Bool = false) {
+        // At the press: where the person wants the text, and whether that is a password field.
+        let front = atLimit ? Self.nobody : Self.front, field = IsSecureEventInputEnabled()
         recording = false
         stopping = true
         levelTimer?.invalidate()
@@ -1643,7 +1653,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
     @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
-        if secret || IsSecureEventInputEnabled() {
+        // Ended by itself, at the longest a recording may be: nobody asked for it here. The history has it, or the clipboard.
+        if into == Self.nobody {
+            report(L("The recording was ended after 3 hours"), L(History.shared.keep == .never ? "The text is on the clipboard." : "The text is in the history."))
+            if History.shared.keep == .never { copyOut(text, always: true) }
+            return true
+        }
+        if secret {
             afterThisBlock {
                 let a = NSAlert()
                 a.messageText = L("A password field is active")
