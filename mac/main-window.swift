@@ -165,6 +165,7 @@ final class STTWindow: NSWindow {
         host.view.addSubview(drop)
         window.delegate = self
         Shelf.shared.undo = window.undoManager
+        Shelf.shared.writing = { [weak window] in NSApp.isActive && window?.isKeyWindow == true && (window?.firstResponder as? NSTextView)?.isEditable == true }
         // The width that decides a narrow window (ShelfView). A notification, not windowDidResize: that delegate call never
         // came (measured 2026-12-02, an Accessibility resize and a drag alike), while windowWillResize does.
         resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
@@ -474,7 +475,8 @@ struct ShelfView: View {
         }
         .onReceive(shelf.$returned) { ids in if !ids.isEmpty { selection = ids.intersection(shown.map(\.objectID)) } }
         // What a search hides is not selected either: it was open, copied and counted without being seen.
-        .onChange(of: search) { _ in selection.formIntersection(shown.map(\.objectID)) }
+        .onChange(of: search) { q in shelf.searching = !q.isEmpty; selection.formIntersection(shown.map(\.objectID)) }
+        .onChange(of: selection) { ids in shelf.picked = ids.count }
         .onReceive(shelf.$folder) { f in search = ""; if f == .deleted, !narrow { columns = .all } }   // where one is stays in sight
         .onReceive(shelf.$items) { items in
             guard !inTrash else { return }
