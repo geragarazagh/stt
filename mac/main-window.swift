@@ -49,7 +49,23 @@ import SwiftUI
     var shown: [Recording] { folder == .all ? items : trash }
     func reload() { items = History.shared.all(); trash = History.shared.trash(); keep = History.shared.keep }
 
-    func added(_ r: Recording) { folder = .all; reload(); newest = r.objectID }
+    // A new recording is opened when it lands, but not over something else being done here: a search, several rows picked,
+    // Recently Deleted, a text being corrected. One ended in this window always is.
+    var expected = false, searching = false, picked = 0
+    var writing: () -> Bool = { false }
+    func added(_ r: Recording) {
+        defer { expected = false }
+        guard expected || folder == .all && !searching && picked < 2 && !writing() else { reload(); return }
+        folder = .all; reload(); newest = r.objectID
+    }
+
+    // Transcribe Again: the text that was there, perhaps corrected by hand, comes back with ⌘Z.
+    func reread(_ r: Recording, _ text: String?, _ model: String?) {
+        let old = r.text, was = r.model
+        guard r.managedObjectContext != nil, !r.isDeleted, History.shared.reread(r, text: text, model: model), old != nil, let undo else { return }
+        undo.registerUndo(withTarget: self) { s in MainActor.assumeIsolated { s.reread(r, old, was) } }
+        undo.setActionName(L("Transcribe Again"))
+    }
 
     func pick(_ ids: Set<NSManagedObjectID>) -> [Recording] { (items + trash).filter { ids.contains($0.objectID) } }
     // Edit ▸ Undo in the window: ⌘Z takes a Delete back and a Recover too, ⇧⌘Z does it again, as in Notes; what came back is

@@ -119,9 +119,7 @@ extension App {
                 switch result {
                 // Corrected by hand while it was being read again: the person's words stay.
                 case .success(let text) where !text.isEmpty && r.text == was:
-                    let hand = r.edited   // when the person last had it in hand, a recovery included: its period counts from that
-                    History.shared.edit(r, text: text); r.model = m.id; r.edited = hand
-                    try? r.managedObjectContext?.save()
+                    Shelf.shared.reread(r, text, m.id)
                 case .success(let text) where !text.isEmpty: break
                 case .success: report(L("Transcription failed"), L("No speech found"))
                 case .failure(let e): report(L("Transcription failed"), "\(e)")
