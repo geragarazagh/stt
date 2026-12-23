@@ -769,6 +769,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // A file being transcribed stops at its next piece: the sync below would otherwise wait for the whole file.
         fileJob?.stop()
         ambo?.close()
+        engine.giveUp(); second.giveUp()   // the two minutes are over: its sound is on disk, and the next launch reads it
         engine.queue.sync { engine.release() }
         second.queue.sync { second.release() }
     }
@@ -1117,7 +1118,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let engine = self.engine
             dictating += 1
             engine.queue.async {
-                let text = (try? engine.transcribe(try readMedia(u))) ?? ""
+                let text = (try? engine.transcribe(try readMedia(u)) { _ in engine.letDictationsThrough(); return true }) ?? ""
                 DispatchQueue.main.async {
                     self.dictating -= 1
                     guard !text.isEmpty else { return }
@@ -1299,7 +1300,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     private func look(_ e: Engine, _ n: Int, from: Int, _ more: [Float], then: @escaping (Int) -> Void) {
-        e.queue.async {
+        e.dictation {
             let next = e.readAhead(n, from: from, more)
             DispatchQueue.main.async { if self.recordingNumber == n { then(next) } }
         }
@@ -1407,7 +1408,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         dictating += 1
-        engine.queue.async {
+        engine.dictation {
             do {
                 if !engine.loaded, let m { try engine.load(path: m.path.path) }   // it did not load at launch: once more, for the words said
                 let text = try engine.transcribe(pcm, recording: recording)
@@ -1489,7 +1490,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return await withCheckedContinuation { (c: CheckedContinuation<Result<String, Error>, Never>) in
             engine.queue.async {
                 do {
-                    let r = try engine.transcribeTimed(try readMedia(url)) { _ in !quitting.now }
+                    let r = try engine.transcribeTimed(try readMedia(url)) { _ in engine.letDictationsThrough(); return !quitting.now }
                     c.resume(returning: .success(paragraphs(r.text, r.cues)))
                 } catch { c.resume(returning: .failure(error)) }
             }
@@ -1575,6 +1576,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             do {
                 let pcm = try readMedia(url)
                 result = .success(try engine.transcribeTimed(pcm) { done in
+                    engine.letDictationsThrough()
                     DispatchQueue.main.async { if job.goOn { self.files.showWork(name, done, n, count) } }
                     return job.goOn
                 })
