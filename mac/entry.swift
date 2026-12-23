@@ -1756,6 +1756,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         var now: Bool { get { lock.lock(); defer { lock.unlock() }; return on } set { lock.lock(); on = newValue; lock.unlock() } } }
     let quitting = Flag()
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
+        // A film at its last minute and the files after it were thrown away without a word.
+        if fileJob?.goOn == true {
+            let left = fileQueue.count + 1
+            guard alert(L("Quit STT?"), left == 1 ? L("A file is still being transcribed.") : String(format: L("%d files are still being transcribed."), left),
+                        [L("Quit"), L("Cancel")]) == .alertFirstButtonReturn else { return .terminateCancel }
+        }
+        dictionary?.wordsEdited()   // a word typed within the last second
         quitting.now = true
         if recording { finish() }
         func done() -> Bool { !stopping && dictating == 0 && restore == nil }
