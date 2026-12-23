@@ -154,8 +154,7 @@ extension App {
         _ = menu(L("File"), [item(L("New Recording"), #selector(newRecording), "n", .command, self),
                              item(L("Transcribe File…"), #selector(chooseFiles), "o", .command, self), .separator(),
                              item(L("Close"), #selector(NSWindow.performClose(_:)), "w")])
-        let find = item(L("Find"), #selector(NSResponder.performTextFinderAction(_:)), "f")
-        find.tag = NSTextFinder.Action.showFindInterface.rawValue   // without it the item does nothing
+        let find = item(L("Find"), #selector(findRecordings), "f", .command, self)
         _ = menu(L("Edit"), [item(L("Undo"), Selector(("undo:")), "z"), item(L("Redo"), Selector(("redo:")), "z", [.command, .shift]), .separator(),
                              item(L("Cut"), #selector(NSText.cut(_:)), "x"), item(L("Copy"), #selector(NSText.copy(_:)), "c"),
                              item(L("Paste"), #selector(NSText.paste(_:)), "v"), item(L("Delete"), #selector(NSText.delete(_:))),
@@ -235,6 +234,19 @@ extension App {
             }
         default: break
         }
+    }
+
+    // ⌘F: the search field of the main window. The text finder's own action, which stood here, is answered by nobody in it.
+    // SwiftUI puts the field into a toolbar item of its own (14+); on 13 it stands above the list.
+    @objc func findRecordings() {
+        guard let w = main?.window, w.isVisible else { return }
+        w.makeKeyAndOrderFront(nil)
+        if let search = w.toolbar?.items.lazy.compactMap({ $0 as? NSSearchToolbarItem }).first { search.beginSearchInteraction(); return }
+        func field(_ v: NSView) -> NSTextField? {
+            if let f = v as? NSTextField, f.isEditable, f.placeholderString == L("Search Recordings") { return f }
+            return v.subviews.lazy.compactMap(field).first
+        }
+        if let f = (w.contentView?.superview ?? w.contentView).flatMap(field) { w.makeFirstResponder(f) }
     }
 
     // ⌘N, as Voice Memos' New Recording: the same as the key.
