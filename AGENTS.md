@@ -18,6 +18,7 @@ A windowless edition with the same function, every setting and history action a 
 - `mac/entry.swift` — `App` delegate, `AVAudioEngine` recorder (with `notBluetooth()`; restarted when a call reconfigures the microphone), session `CGEventTap` hot key, delivery (`Paste Text` / `Copy Text` / `borrowClipboard`), file queue.
 - `mac/call.swift` — calls: `inCall()` (another process using the microphone and output at once, macOS 14.2+), `SystemAudio` (a Core Audio process tap of all output except STT, «System Audio Recording Only»), mixed with the microphone; no voice processing in STT, and in a call STT neither mutes nor pauses anything.
 - `mac/order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when Pixlift records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is Pixlift's `order.swift`, in both repos of each: change all four.
+- `mac/ambo.swift`, `shared/marks.swift` — dictation for Ambo (geragarazagh/ambo), taken only from its author's signature over the control socket: with Ambo in front the key is its microphone button, sound from a phone comes through it, the answer is the text and the text marked for a model. The same files in both editions of STT, with `shared/engine.swift`: change both.
 - `mac/cli.swift` — `stt-cli` CLI entry point + `Control` per-user `0600` Unix socket (`<bundle-id>.sock` in the user's Darwin temp folder, from `confstr`, not `$TMPDIR`) with `LOCAL_PEERTOKEN` designated-requirement verification and 1 s read deadline (`readSocket`).
 - `mac/main-window.swift`, `mac/window.swift`, `mac/dictionary-window.swift`, `mac/files.swift` — History, Settings, Dictionary, and Files windows.
 - `mac/icon.swift` — procedural 11-bar waveform icon generator.
@@ -30,6 +31,7 @@ A windowless edition with the same function, every setting and history action a 
 - `tests/socket-deadline` — unit test for `readSocket` total-deadline enforcement (needs no app).
 - `tests/synced-dictionary` — unit test for `Store.valid` / `Words.problem` validation (after `./build`, which fetches the engine).
 - `tests/dictionary-command "STT Test.app"` — end-to-end CLI test against a running test copy.
+- `tests/marks`, `tests/ambo RECORDING`, `tests/ambo-mac RECORDING.wav` — the marks (no app); a phone's and the Mac's dictation for Ambo on the running test copy, which takes the recording for its microphone (`TESTCOPY`, compiled only with `TEST=1`). They need `SIGN_ID` and must not run at the same time.
 
 ## Invariants
 
