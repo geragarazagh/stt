@@ -52,9 +52,34 @@ import SwiftUI
     func added(_ r: Recording) { folder = .all; reload(); newest = r.objectID }
 
     func pick(_ ids: Set<NSManagedObjectID>) -> [Recording] { (items + trash).filter { ids.contains($0.objectID) } }
-    func delete(_ ids: Set<NSManagedObjectID>) { History.shared.delete(pick(ids)); reload() }
+    // Edit ▸ Undo in the window: ⌘Z takes a Delete back and a Recover too, ⇧⌘Z does it again, as in Notes; what came back is
+    // selected in the list it came to. What was erased since is not there to come back, and is passed by.
+    weak var undo: UndoManager?
+    @Published var returned: Set<NSManagedObjectID> = []
+    private func step(_ ids: Set<NSManagedObjectID>, deleted: Bool, _ name: String) {
+        guard !ids.isEmpty, let undo else { return }
+        undo.registerUndo(withTarget: self) { s in
+            MainActor.assumeIsolated {
+                let there = Set(s.pick(ids).map(\.objectID))
+                if deleted { s.bringBack(there) } else { History.shared.delete(s.pick(there)); s.reload() }
+                if deleted == (s.folder == .all) { s.returned = there }
+                s.step(there, deleted: !deleted, name)
+            }
+        }
+        undo.setActionName(L(name))
+    }
+    func delete(_ ids: Set<NSManagedObjectID>) {
+        let there = Set(pick(ids).map(\.objectID))
+        History.shared.delete(pick(there)); reload()
+        step(there, deleted: true, there.count == 1 ? "Delete Recording" : "Delete Recordings")
+    }
     // A cancelled recording has no text until it is wanted back: then it is transcribed, with the model in use.
     func recover(_ ids: Set<NSManagedObjectID>) {
+        let there = Set(pick(ids).map(\.objectID))
+        bringBack(there)
+        step(there, deleted: false, there.count == 1 ? "Recover Recording" : "Recover Recordings")
+    }
+    private func bringBack(_ ids: Set<NSManagedObjectID>) {
         let rs = pick(ids)
         History.shared.recover(rs); reload()
         guard let m = models.first(where: { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }) else { return }
@@ -123,6 +148,7 @@ final class STTWindow: NSWindow {
         drop.autoresizingMask = [.width, .height]
         host.view.addSubview(drop)
         window.delegate = self
+        Shelf.shared.undo = window.undoManager
         // The width that decides a narrow window (ShelfView). A notification, not windowDidResize: that delegate call never
         // came (measured 2026-12-02, an Accessibility resize and a drag alike), while windowWillResize does.
         resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
@@ -430,6 +456,7 @@ struct ShelfView: View {
             guard let id else { return }
             search = ""; selection = [id]
         }
+        .onReceive(shelf.$returned) { ids in if !ids.isEmpty { selection = ids.intersection(shown.map(\.objectID)) } }
         // What a search hides is not selected either: it was open, copied and counted without being seen.
         .onChange(of: search) { _ in selection.formIntersection(shown.map(\.objectID)) }
         .onReceive(shelf.$folder) { f in search = ""; if f == .deleted, !narrow { columns = .all } }   // where one is stays in sight
