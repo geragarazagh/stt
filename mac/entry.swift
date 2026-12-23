@@ -137,6 +137,7 @@ final class Recorder {
         lock.lock()
         let due = Int((ProcessInfo.processInfo.systemUptime - startedUp) * 16000)
         if samples.count < due { samples += [Float](repeating: 0, count: due - samples.count) }
+        silence.begin(at: samples.count)
         lock.unlock()
         do { try open(); lostSince = nil } catch {
             // Every quarter of a second, and the person goes on speaking to nothing: said once, a device that only settles
@@ -235,6 +236,23 @@ final class Recorder {
             for x in samples[(i * n)..<((i + 1) * n)] { sum += x * x }
             return max(0, min(1, (10 * log10(max(sum / Float(n), 1e-10)) + 55) / 50))
         }
+    }
+
+    // Whether somebody spoke in the last seconds: speech rises and falls by far more than 15 dB, a room's own noise does not.
+    func spoken(inLast seconds: Int) -> Bool {
+        lock.lock(); let end = samples.count / 800; lock.unlock()
+        let bars = levels(from: max(0, end - seconds * 20))
+        return (bars.max() ?? 0) - (bars.min() ?? 0) > 0.3
+    }
+
+    var seconds: Double { lock.lock(); defer { lock.unlock() }; return Double(samples.count) / 16000 }
+
+    // For how long the microphone has given nothing, not even its own noise. In a call it may (listening); while it is away
+    // that is said already (onLost).
+    func still() -> Double {
+        guard other == nil, engine != nil else { return 0 }
+        lock.lock(); defer { lock.unlock() }
+        return silence.still(samples)
     }
 
     var hasCall: Bool { other != nil }   // before stop(): the other side will be mixed in
@@ -1153,12 +1171,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if isOn("pauseMedia") && !call { media.stop() }
         if isOn("mute") && !call { mute.on() }
         recorder.onCall = { [weak self] in self?.mute.off(); self?.media.forget() }
-        lostMicrophone = false
+        lostMicrophone = nil; microphoneStill = false
         recorder.onLost = { [weak self] in
             self?.mute.off()   // or the sound below would not be heard
             NSSound.beep()   // the microphone is gone, so nothing records it
             self?.link?.say(["is": "level", "level": 0])
-            self?.lostMicrophone = true   // said at the end: an alert now would take the place of the app being dictated into
+            self?.lostMicrophone = L("The microphone was disconnected")   // said at the end: an alert now would take the place of the app being dictated into
         }
         do {
             try recorder.start()
@@ -1184,7 +1202,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if recording, let t = pressedAt, at - t >= holdSeconds { finishByKey() }
     }
 
-    private var lostMicrophone = false
+    private var lostMicrophone: String?, microphoneStill = false
 
     func soundBack() {
         mute.off()
@@ -1198,7 +1216,16 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         guard recording else { silenceTimer?.invalidate(); return }
         switch recorder.listening() {
         case .waiting: break
-        case .heard: silenceTimer?.invalidate()
+        case .heard:
+            // It lived and has given nothing since: the person speaks to a muted headset. Said as a lost one is; nothing is
+            // said at the end when it came back.
+            let still = recorder.still()
+            if still >= SilenceWatch.gone, !microphoneStill {
+                microphoneStill = true
+                mute.off()   // or the sound would not be heard
+                NSSound.beep()
+                lostMicrophone = String(format: L("No sound from “%@”"), Recorder.microphoneName())
+            } else if still < 1, microphoneStill { microphoneStill = false; lostMicrophone = nil }
         case .nothing:
             silenceTimer?.invalidate()
             let name = Recorder.microphoneName()   // before the stop, while it is the one in use
@@ -1332,9 +1359,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     let alerts = true   // STT names the microphone and opens the setting: Ambo adds no alert of its own
 
     private func sayLostMicrophone() {
-        guard lostMicrophone, !recording else { return }
-        lostMicrophone = false
-        afterThisBlock { report(L("The microphone was disconnected"), L("What was said after that was not recorded.")) }
+        guard let what = lostMicrophone, !recording else { return }
+        lostMicrophone = nil
+        afterThisBlock { report(what, L("What was said after that was not recorded.")) }
     }
 
     func finish() {
