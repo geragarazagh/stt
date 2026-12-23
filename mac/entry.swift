@@ -587,6 +587,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         // And every hour: the period runs out for one who does not dictate too.
         Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { History.shared.purge(); Shelf.shared.reload() } }.tolerance = 600
         History.shared.purge()   // what the keep setting no longer allows
+        History.shared.takeStrays()
         toRescue = History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         if !toRescue.isEmpty { Shelf.shared.reload() }
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
