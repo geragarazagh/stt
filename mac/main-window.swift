@@ -231,6 +231,20 @@ struct ShelfView: View {
         selection = rest.isEmpty ? [] : [rest[min(at, rest.count - 1)]]
     }
 
+    // A swipe on the trackpad, that row alone whatever is selected: from the left Copy (Recover in Recently Deleted), from
+    // the right Delete, which asks there as everywhere. The icon alone, as Mail's: a word beside it covered half the row.
+    @ViewBuilder private func leading(_ r: Recording) -> some View {
+        if inTrash {
+            Button { shelf.recover([r.objectID]); selection.remove(r.objectID) } label: { Image(systemName: "arrow.uturn.backward").accessibilityLabel(L("Recover")) }.tint(.blue)
+        } else if !(r.text ?? "").isEmpty {
+            Button { shelf.copy([r.objectID]) } label: { Image(systemName: "doc.on.doc.fill").accessibilityLabel(L("Copy Text")) }.tint(.blue)
+        }
+    }
+    private func swipedAway(_ id: NSManagedObjectID) {
+        // The open one alone goes as ⌫ takes it, the next one opening; any other leaves what is open as it is.
+        if inTrash || selection == [id] { remove([id]) } else { shelf.delete([id]); selection.remove(id) }
+    }
+
     // A narrow window, as Voice Memos (a Catalyst split view) does it, measured 2026-12-02 on his Mac: below the width
     // where the folders fit beside the list and the open recording, the sidebar button lays the folders over the list
     // instead (220 pt, the rest dimmed, a click on it closes them), and the toolbar never folds; narrowing a window with
@@ -298,7 +312,13 @@ struct ShelfView: View {
                     // scrolls back to the selected row. Edits keep the list: a changed text is no change of rows.
                     ScrollViewReader { proxy in
                         List(selection: $selection) {
-                            ForEach(shown, id: \.objectID) { r in Row(r: r, trash: inTrash).tag(r.objectID) }
+                            ForEach(shown, id: \.objectID) { r in
+                                Row(r: r, trash: inTrash).tag(r.objectID)
+                                    .swipeActions(edge: .leading) { leading(r) }
+                                    .swipeActions(edge: .trailing) {
+                                        Button { swipedAway(r.objectID) } label: { Image(systemName: "trash.fill").accessibilityLabel(L("Delete")) }.tint(.red)
+                                    }
+                            }
                         }
                         .contextMenu(forSelectionType: NSManagedObjectID.self) { ids in
                             Actions(ids: ids, trash: inTrash, remove: { remove($0) }, recover: { shelf.recover($0); selection.subtract($0) })
