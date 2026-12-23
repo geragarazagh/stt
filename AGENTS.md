@@ -7,7 +7,7 @@ A windowless edition with the same function, every setting and history action a 
 ## Architecture
 
 - `shared/engine.swift` — Silero VAD + `transcribe.cpp` inference, prompt token budgeting, stall/garbage re-decode, subtitle-credit & filler filters, `printable()`.
-- `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation; test: `tests/paragraphs`).
+- `shared/paragraphs.swift` — a file's text in paragraphs, by pauses and length (never a dictation).
 - `shared/silence.swift` — `SilenceWatch`: a microphone that gives nothing is said after 3 s of a recording (test: `tests/silent-microphone`).
 - `shared/dictionary.swift` — built-in `presetWords` (24) and `presetPairs` (104), `Words` storage + `add`/`remove` validation (`Words.problem`), case-aware Cyrillic replacement engine `replace()`.
 - `shared/store.swift` — `UserDefaults` + last-writer-wins `NSUbiquitousKeyValueStore` iCloud sync (`language`, `words`, `replacements`, `dictionaryChanged`, `subtitles`; `historyKeep` stays on each Mac).
@@ -30,7 +30,6 @@ A windowless edition with the same function, every setting and history action a 
 - `tests/unfinished` — unit test of `shared/unfinished.swift` and the history around it (needs no app).
 - `tests/socket-deadline` — unit test for `readSocket` total-deadline enforcement (needs no app).
 - `tests/synced-dictionary` — unit test for `Store.valid` / `Words.problem` validation (after `./build`, which fetches the engine).
-- `tests/dictionary-command "STT Test.app"` — end-to-end CLI test against a running test copy.
 - `tests/marks`, `tests/ambo RECORDING`, `tests/ambo-mac RECORDING.wav` — the marks (no app); a phone's and the Mac's dictation for Ambo on the running test copy, which takes the recording for its microphone (`TESTCOPY`, compiled only with `TEST=1`). They need `SIGN_ID` and must not run at the same time.
 
 ## Invariants
