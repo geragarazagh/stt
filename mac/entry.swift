@@ -1428,6 +1428,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
                     let delivered = self.deliver(text, secret: secret, into: front)
+                    Shelf.shared.expected = front == nil   // ended in STT's own window
                     self.handOut(delivered ? text : "", to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
                     if text.isEmpty, !secret, pcm.count >= 5 * 16000 { self.noSpeech(pcm, m, language) }
