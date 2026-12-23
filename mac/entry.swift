@@ -1714,6 +1714,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
         }
+        // It is not where the person looks for it, and nothing shows that: one quiet sound, ⌘V brings it. Not into the next recording.
+        if elsewhere, isOn("paste", true), !recording { NSSound(named: "Tink")?.play() }
         guard paste else { return true }
         guard AXIsProcessTrusted() else {
             settingsAlert(L("The text is on the clipboard. Pasting it needs Accessibility."), "Privacy_Accessibility")
