@@ -140,10 +140,13 @@ import AppKit
         guard !words.isEmpty, words.count <= 20 || shownWords.count + words.count <= 200, words.allSatisfy({ $0.utf16.count <= 100 }) else { NSSound.beep(); return nil }
         return words
     }
-    // Saved at every change, so a word works in the next dictation without closing the window.
+    // Saved a second after the last key, so a word works in the next dictation without closing the window, and the person's
+    // other Macs are not sent «C», «Cl», «Cla» on its way.
     func controlTextDidChange(_ n: Notification) {
         guard (n.object as? NSTokenField) === field else { return }
-        fitField(); scrollToEnd(); wordsEdited()
+        fitField(); scrollToEnd()
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(wordsEdited), object: nil)
+        perform(#selector(wordsEdited), with: nil, afterDelay: 1, inModes: [.common])
     }
 
     func show() {
@@ -261,10 +264,24 @@ import AppKit
         let picked = table.selectedRowIndexes.filter { $0 < rows.count }
         guard !picked.isEmpty else { return }
         panel.makeFirstResponder(nil)
-        for i in picked.sorted(by: >) { rows.remove(at: i) }
+        take(picked.map { ($0, rows[$0]) })
+        panel.makeFirstResponder(table)
+    }
+    // ⌘A and ⌫ took the whole table from every Mac of the person's: ⌘Z brings the rows back where they stood.
+    private func take(_ gone: [(at: Int, row: [String])]) {
+        for g in gone.reversed() { if let i = rows.indices.contains(g.at) && rows[g.at] == g.row ? g.at : rows.firstIndex(of: g.row) { rows.remove(at: i) } }
+        shown(gone) { $0.put(gone) }
+    }
+    private func put(_ back: [(at: Int, row: [String])]) {
+        let have = Set(rows.map { $0[0].lowercased() })
+        for b in back where b.row[0].isEmpty || !have.contains(b.row[0].lowercased()) { rows.insert(b.row, at: min(b.at, rows.count)) }
+        shown(back) { $0.take(back) }
+    }
+    private func shown(_ changed: [(at: Int, row: [String])], undo: @escaping (DictionaryWindow) -> Void) {
         table.reloadData()
         saveRows()
-        panel.makeFirstResponder(table)
+        panel.undoManager?.registerUndo(withTarget: self) { w in MainActor.assumeIsolated { w.panel.makeFirstResponder(nil); undo(w); w.panel.makeFirstResponder(w.table) } }
+        panel.undoManager?.setActionName(L("Delete"))
     }
 
     func copySelected() {
