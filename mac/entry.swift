@@ -1337,6 +1337,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
 
     func finish() {
+        let front = Self.front   // at the press: where the person wants the text
         recording = false
         stopping = true
         levelTimer?.invalidate()
@@ -1361,7 +1362,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             if let l = link {
                 transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
-            } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), saved: saved, waiters: takeWaiters()) }
+            } else { transcribe(pcm, recording: recordingNumber, secret: IsSecureEventInputEnabled(), into: front, saved: saved, waiters: takeWaiters()) }
         }
     }
 
@@ -1374,7 +1375,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends. If recognition fails it can be
     // tried again; left at that, its sound waits in Recently Deleted.
-    func transcribe(_ pcm: [Float], recording: Int, secret: Bool, saved: Unfinished?, waiters: [(String) -> Void]) {
+    func transcribe(_ pcm: [Float], recording: Int, secret: Bool, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void]) {
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         dictating += 1
@@ -1384,7 +1385,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 let text = try engine.transcribe(pcm, recording: recording)
                 // A Stop Recording action gets what the clipboard got: nothing while a password field is active.
                 DispatchQueue.main.async {
-                    let delivered = self.deliver(text, secret: secret)
+                    let delivered = self.deliver(text, secret: secret, into: front)
                     self.handOut(delivered ? text : "", to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
                     if text.isEmpty, !secret, !IsSecureEventInputEnabled(), pcm.count >= 5 * 16000 { self.noSpeech(pcm, m, language) }
@@ -1409,7 +1410,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     a.addButton(withTitle: "OK")
                     NSApp.activate(ignoringOtherApps: true)
                     switch a.runModal() {
-                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, secret: secret, saved: saved, waiters: []); return
+                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, secret: secret, into: front, saved: saved, waiters: []); return
                     case .alertSecondButtonReturn:
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("\(L("Transcription failed"))\n\(error)", forType: .string)
@@ -1603,7 +1604,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // where any app could read it. The alert says so, since nothing else would show that the dictation went nowhere.
     // Some apps hold Secure Input for a while after their password field (a terminal's Secure Keyboard Entry too).
     // `secret`: it was so when the recording ended too; the person may have clicked elsewhere since.
-    @discardableResult func deliver(_ text: String, secret: Bool) -> Bool {
+    // `into`: the app in front when the recording ended. Another one is there now: the person went on to something else while
+    // the text was being made, and ⌘V would land in it, so the text waits on the clipboard, whatever Copy Text says.
+    static var front: pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+    @discardableResult func deliver(_ text: String, secret: Bool, into: pid_t? = nil) -> Bool {
         guard !text.isEmpty else { return false }
         if secret || IsSecureEventInputEnabled() {
             afterThisBlock {
@@ -1615,13 +1619,14 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             return false
         }
-        var copy = isOn("copyText", true)
+        let elsewhere = into != nil && Self.front != into
+        var copy = isOn("copyText", true) || elsewhere && isOn("paste", true)
         // STT's main window in front (a recording started with its button, or the key pressed over it): ⌘V would land in
         // the open recording's text. The text is in the history (and on the clipboard with Copy Text). Its other windows
         // take the paste like any app's (a word said into the Dictionary window, his case of 2026-11-11).
         let ownWindow = NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier
             && main?.window != nil && NSApp.keyWindow === main?.window
-        let paste = pasteboard == .general && isOn("paste", true) && !ownWindow
+        let paste = pasteboard == .general && isOn("paste", true) && !ownWindow && !elsewhere
         if ownWindow && History.shared.keep == .never { copy = true }   // no history to find it in either: the one place left
         if copy || paste && !AXIsProcessTrusted() {
             // Without Accessibility the clipboard is the only way out, whatever Copy Text says.

@@ -210,7 +210,10 @@ extension App {
         case "deliver":
             // The output path without a microphone: STT_TEXT (and STT_TEXT2 half a second later) delivered as a dictation
             // 4 s after launch, time for the test to bring another app forward.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test", secret: false) }
+            // STT_INTO=now: the app in front 3 s after launch is the one the dictation ended in, a second for the test to change it.
+            var into: pid_t?
+            if env["STT_INTO"] == "now" { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { into = Self.front } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test", secret: false, into: into) }
             if let t = env["STT_TEXT2"] { DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { self.deliver(t, secret: false) } }
         case "settings": window?.show()
         case "keep":   // the keep menu open over the Settings window, for its shots
