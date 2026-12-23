@@ -217,6 +217,9 @@ struct ShelfView: View {
         let q = search.trimmingCharacters(in: .whitespaces)
         return q.isEmpty ? shelf.shown : shelf.shown.filter { ($0.text ?? "").localizedStandardContains(q) }
     }
+    /// Counts the edits of any recording (its text typed on the right, a file transcribed again), so that its row says them too.
+    @State private var edits = 0
+    private var items: [Row.Item] { _ = edits; return shown.map { Row.Item($0, trash: inTrash, busy: shelf.busy.contains($0.objectID)) } }
     var picked: [Recording] { shelf.shown.filter { selection.contains($0.objectID) } }
 
     // ⌫, the trash button and Delete: to Recently Deleted at once; there, for ever after one question.
@@ -233,16 +236,18 @@ struct ShelfView: View {
 
     // A swipe on the trackpad, that row alone whatever is selected: from the left Copy (Recover in Recently Deleted), from
     // the right Delete, which asks there as everywhere. The icon alone, as Mail's: a word beside it covered half the row.
-    @ViewBuilder private func leading(_ r: Recording) -> some View {
+    @ViewBuilder private func leading(_ r: Row.Item) -> some View {
         if inTrash {
-            Button { shelf.recover([r.objectID]); selection.remove(r.objectID) } label: { Image(systemName: "arrow.uturn.backward").accessibilityLabel(L("Recover")) }.tint(.blue)
+            Button { withAnimation { shelf.recover([r.object]); selection.remove(r.object) } } label: { Image(systemName: "arrow.uturn.backward").accessibilityLabel(L("Recover")) }.tint(.blue)
         } else if !(r.text ?? "").isEmpty {
-            Button { shelf.copy([r.objectID]) } label: { Image(systemName: "doc.on.doc.fill").accessibilityLabel(L("Copy Text")) }.tint(.blue)
+            Button { shelf.copy([r.object]) } label: { Image(systemName: "doc.on.doc.fill").accessibilityLabel(L("Copy Text")) }.tint(.blue)
         }
     }
     private func swipedAway(_ id: NSManagedObjectID) {
         // The open one alone goes as ⌫ takes it, the next one opening; any other leaves what is open as it is.
-        if inTrash || selection == [id] { remove([id]) } else { shelf.delete([id]); selection.remove(id) }
+        guard !inTrash else { remove([id]); return }
+        // Animated: AppKit holds the swiped row, its red stretched over it, and carries it off with the change.
+        withAnimation { if selection == [id] { remove([id]) } else { shelf.delete([id]); selection.remove(id) } }
     }
 
     // A narrow window, as Voice Memos (a Catalyst split view) does it, measured 2026-12-02 on his Mac: below the width
@@ -304,19 +309,15 @@ struct ShelfView: View {
                 } else if shown.isEmpty {
                     Empty(symbol: "magnifyingglass", title: "No Results", text: "")
                 } else {
-                    // A new List for every change of which rows there are (a recording added, deleted, recovered, a
-                    // search): on macOS 27 the List (an NSTableView) redraws wrongly after an insertion or a deletion,
-                    // and many rows show one record's text, time and length while the data is right (his 0.7.1 window
-                    // 2026-11-12 11:39: the newest dictation on the top 15 rows; reproduced alone with a plain
-                    // NSManagedObject list, with or without @ObservedObject rows, selection or animation). The new list
-                    // scrolls back to the selected row. Edits keep the list: a changed text is no change of rows.
+                    // Rows of plain values (Row.Item), and one List for good: until 2026-12-23 it was made anew at every change to
+                    // get round macOS 27 drawing one record in many rows, and so nothing in it could move.
                     ScrollViewReader { proxy in
                         List(selection: $selection) {
-                            ForEach(shown, id: \.objectID) { r in
-                                Row(r: r, trash: inTrash).tag(r.objectID)
-                                    .swipeActions(edge: .leading) { leading(r) }
+                            ForEach(items) { item in
+                                Row(item: item).tag(item.object)
+                                    .swipeActions(edge: .leading) { leading(item) }
                                     .swipeActions(edge: .trailing) {
-                                        Button { swipedAway(r.objectID) } label: { Image(systemName: "trash.fill").accessibilityLabel(L("Delete")) }.tint(.red)
+                                        Button(role: inTrash ? nil : .destructive) { swipedAway(item.object) } label: { Image(systemName: "trash.fill").accessibilityLabel(L("Delete")) }.tint(.red)
                                     }
                             }
                         }
@@ -332,7 +333,6 @@ struct ShelfView: View {
                         .onCopyCommand {
                             Shelf.inOrder(picked).isEmpty ? [] : [NSItemProvider(object: Shelf.inOrder(picked).joined(separator: "\n\n") as NSString)]
                         }
-                        .id(shown.map(\.objectID))   // last, so the whole list with its focus and keys is the new one
                     }
                 }
             }
@@ -425,6 +425,7 @@ struct ShelfView: View {
             selection = Set(shelf.shown.prefix(n).map(\.objectID))
             if shelf.demoAsk { erasing = selection }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextObjectsDidChange)) { _ in edits += 1 }
         .onReceive(shelf.$newest) { id in
             guard let id else { return }
             search = ""; selection = [id]
@@ -496,17 +497,31 @@ struct AgainMenu: View {
 }
 
 struct Row: View {
-    @EnvironmentObject var shelf: Shelf
-    @ObservedObject var r: Recording
-    var trash = false
+    /// What a row shows, as plain values: given the Core Data objects themselves, macOS 27's List drew one record's text and
+    /// time in every row after an insertion or a deletion.
+    struct Item: Identifiable, Equatable {
+        let id: String
+        let object: NSManagedObjectID
+        let text: String?, created: Date, duration: Double, left: String?, busy: Bool
+        @MainActor init(_ r: Recording, trash: Bool, busy: Bool) {
+            object = r.objectID
+            id = r.objectID.uriRepresentation().absoluteString
+            text = r.notTranscribed ? nil : r.text ?? ""
+            created = r.created ?? Date()
+            duration = r.duration
+            left = trash ? daysLeft(r) : nil
+            self.busy = busy
+        }
+    }
+    let item: Item
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if r.notTranscribed { Text(L("Not Transcribed")).foregroundStyle(.secondary) } else { Text(r.text ?? "").lineLimit(2) }
+            if let t = item.text { Text(t).lineLimit(2) } else { Text(L("Not Transcribed")).foregroundStyle(.secondary) }
             HStack {
-                Text(trash ? when(r.created ?? Date()) + " · " + String(format: L("%@ left"), daysLeft(r)) : when(r.created ?? Date()))
+                Text(when(item.created) + (item.left.map { " · " + String(format: L("%@ left"), $0) } ?? ""))
                 Spacer()
-                if shelf.busy.contains(r.objectID) { ProgressView().controlSize(.small).accessibilityLabel(L("Transcribing…")) }
-                Text(length(r.duration)).monospacedDigit()
+                if item.busy { ProgressView().controlSize(.small).accessibilityLabel(L("Transcribing…")) }
+                Text(length(item.duration)).monospacedDigit()
             }
             .font(.caption).foregroundStyle(.secondary)
         }
