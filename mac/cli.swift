@@ -263,8 +263,8 @@ private func isRunning() -> Bool {
 }
 
 @MainActor private func transcribeFromCommandLine(_ rest: [String]) -> Never {
-    let subtitles = rest.first == "--srt"
-    let paths = subtitles ? Array(rest.dropFirst()) : rest
+    let subtitles = rest.contains("--srt")   // before the files or after them
+    let paths = rest.filter { $0 != "--srt" }
     guard !paths.isEmpty else { fail("No file given.") }
     guard let m = models.first(where: { $0.id == cliDefaults.string(forKey: "model") && $0.isHere }) ?? models.first(where: { $0.isHere })
     else { fail("No model: choose one in the STT window first.") }
