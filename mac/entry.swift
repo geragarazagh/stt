@@ -607,7 +607,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         History.shared.purge()   // what the keep setting no longer allows
         History.shared.takeStrays()
         toRescue = History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
-        if !toRescue.isEmpty { Shelf.shared.reload() }
+        Shelf.shared.reload()
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
         // background (Open at Login) with nothing to say.
         if let m = current {
