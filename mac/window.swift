@@ -129,6 +129,7 @@ final class AppIconView: NSImageView {
     let name: String
     let github: String
     let login: SMAppService
+    private let standard: Shortcut
     var shortcut: Shortcut { didSet { onStateChange?() } }
     var hotKey: EventHotKeyRef?
     var cancelKey: Shortcut? { didSet { onStateChange?() } } // a second recorded key, for an app that has something to cancel
@@ -161,6 +162,7 @@ final class AppIconView: NSImageView {
         let id = Bundle.main.bundleIdentifier ?? ""
         login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
+        standard = defaultShortcut
         shortcut = d.object(forKey: "key") == nil ? defaultShortcut : Shortcut(key: d.integer(forKey: "key"), mods: d.integer(forKey: "mods"))
         cancelKey = d.object(forKey: "cancelKey") == nil ? defaultCancel : Shortcut(key: d.integer(forKey: "cancelKey"), mods: d.integer(forKey: "cancelMods"))
         // Non-activating: it takes the keys even when macOS declines to bring a background app forward.
@@ -320,7 +322,8 @@ final class AppIconView: NSImageView {
             cancelButton.title = title(cancelKey); cancelButton.state = .off
             cancelButton.setAccessibilityLabel("\(L("Cancel Recording")), \(cancelButton.title)")
         }
-        status.stringValue = ""
+        // macOS keeps this one for itself, and only the event tap, which Accessibility gives, takes it first.
+        status.stringValue = !tapOwnsKeys && (shortcut == standard || takenByMacOS(shortcut)) ? L("Works once Accessibility is allowed") : ""
         refreshLogin()
     }
 
