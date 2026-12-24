@@ -102,17 +102,20 @@ extension App {
         let engine = self.engine
         // The chosen language only where this model knows it.
         let forced = UserDefaults.standard.string(forKey: "language").flatMap { m.languages.contains($0) ? $0 : nil }
+        // By the model in use, a dictation goes in between two of its pieces, as with a file (engine.swift, aheadOfFiles); by another
+        // one it cannot, and the reading is as long as the recording.
+        let same = m.id == back.id
         engine.queue.async {
             let before = engine.forced
-            engine.forced = forced
-            defer { engine.forced = before }
+            if !same { engine.forced = forced }
+            defer { if !same { engine.forced = before } }
             let result = Result { () -> String in
                 let pcm = try readMedia(u)
                 // Before the load, not after: a load that throws has already let the model in use go (Engine.load), so
                 // the one in use comes back whether the other one loaded or not.
-                defer { if m.id != back.id { try? engine.load(path: back.path.path) } }
-                if m.id != back.id { try engine.load(path: m.path.path) }
-                return try engine.transcribe(pcm)
+                defer { if !same { try? engine.load(path: back.path.path) } }
+                if !same { try engine.load(path: m.path.path) }
+                return try engine.transcribe(pcm) { _ in if same { engine.letOthersThrough() }; return true }
             }
             DispatchQueue.main.async {
                 Shelf.shared.busy.remove(id)
@@ -210,8 +213,8 @@ extension App {
             // STT_INTO=now: the app in front 3 s after launch is the one the dictation ended in, a second for the test to change it.
             var into: pid_t?
             if env["STT_INTO"] == "now" { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { into = Self.front } }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test", secret: false, into: into) }
-            if let t = env["STT_TEXT2"] { DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { self.deliver(t, secret: false) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.deliver(env["STT_TEXT"] ?? "STT test", into: into) }
+            if let t = env["STT_TEXT2"] { DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { self.deliver(t) } }
         case "settings": window?.show()
         case "keep":   // the keep menu open over the Settings window, for its shots
             window?.show(); NSApp.activate(ignoringOtherApps: true)

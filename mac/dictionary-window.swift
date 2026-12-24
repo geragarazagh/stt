@@ -137,7 +137,9 @@ import AppKit
     func tokenField(_ t: NSTokenField, readFrom pboard: NSPasteboard) -> [Any]? {
         guard let s = pboard.string(forType: .string) else { return nil }
         let words = s.split { $0 == "," || $0.isNewline }.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        guard !words.isEmpty, words.count <= 20 || shownWords.count + words.count <= 200, words.allSatisfy({ $0.utf16.count <= 100 }) else { NSSound.beep(); return nil }
+        // What the paste takes the place of is not counted: a tag is one character of the selection.
+        let stay = max(0, shownWords.count - (field.currentEditor()?.selectedRange.length ?? 0))
+        guard !words.isEmpty, words.count <= 20 || stay + words.count <= 200, words.allSatisfy({ $0.utf16.count <= 100 }) else { NSSound.beep(); return nil }
         return words
     }
     // Saved a second after the last key, so a word works in the next dictation without closing the window, and the person's

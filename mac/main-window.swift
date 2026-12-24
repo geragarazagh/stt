@@ -265,6 +265,10 @@ struct ShelfView: View {
     /// Counts the edits of any recording (its text typed on the right, a file transcribed again), so that its row says them too.
     @State private var edits = 0
     private var items: [Row.Item] { _ = edits; return shown.map { Row.Item($0, trash: inTrash, busy: shelf.busy.contains($0.objectID)) } }
+    // A row goes by its own id (Row.Item), not by the record's.
+    private func scroll(_ proxy: ScrollViewProxy, to ids: Set<NSManagedObjectID>) {
+        if let s = items.first(where: { ids.contains($0.object) }) { proxy.scrollTo(s.id) }
+    }
     var picked: [Recording] { shelf.shown.filter { selection.contains($0.objectID) } }
 
     // ⌫, the trash button and Delete: to Recently Deleted at once; there, for ever after one question.
@@ -372,8 +376,11 @@ struct ShelfView: View {
                         .focused($listFocused)
                         .onAppear {
                             listFocused = true
-                            if let s = shown.first(where: { selection.contains($0.objectID) }) { proxy.scrollTo(s.objectID) }
+                            scroll(proxy, to: selection)
                         }
+                        // Chosen here and not by a click: the open one was out of sight in a list scrolled down.
+                        .onReceive(shelf.$newest) { id in if let id { DispatchQueue.main.async { scroll(proxy, to: [id]) } } }
+                        .onReceive(shelf.$returned) { ids in if !ids.isEmpty { DispatchQueue.main.async { scroll(proxy, to: ids) } } }
                         .onDeleteCommand { remove(selection) }
                         .onCopyCommand {
                             Shelf.inOrder(picked).isEmpty ? [] : [NSItemProvider(object: Shelf.inOrder(picked).joined(separator: "\n\n") as NSString)]
