@@ -226,6 +226,9 @@ extension App {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.keepPicker.performClick(nil) }
         case "dictionary": window?.show(); showDictionary()
         case "select": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.demoSelection = 3 }
+        case "search":   // STT_SEARCH looked for, the first found opened
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.demoSearch = env["STT_SEARCH"] ?? "a" }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.demoSelection = Int(env["STT_AT"] ?? "1") ?? 1 }
         case "confirm": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.folder = .deleted; s.demoAsk = true; s.demoSelection = 2 }
         case "deleted": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.folder = .deleted; s.demoSelection = 1 }
         case "adds":

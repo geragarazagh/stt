@@ -5,7 +5,7 @@
 // shelf, the same actions (copy, share, transcribe again, show in Finder, delete), the same words.
 // - Selection is the system's own, as in Finder and Voice Memos: ⌘A, Shift for a range, ⌘-click one by one; ⌫ moves
 //   to Recently Deleted (nothing asked, nothing lost yet), there it deletes forever after one question; ⌘C copies the selected texts; right-click acts on the selection.
-// - Search filters by the text.
+// - Search filters by the text, and shows where it was found: the row begins there, the open text is brought to it, each place marked.
 // - While the window is open STT is a normal app (Dock icon, menu bar: Settings under ⌘,), as a window one works in should
 //   be (rules.md, section 3); closed, it goes back to the background with the hot key, as before.
 // - SwiftUI as macOS 13 has it (NavigationSplitView, List selection, searchable, contextMenu(forSelectionType:)); nothing
@@ -36,6 +36,7 @@ import SwiftUI
     @Published var newest: NSManagedObjectID?    // selected and shown after a recording lands
     @Published var busy: Set<NSManagedObjectID> = []   // transcribing again
     @Published var keep: Keep = History.shared.keep
+    @Published var demoSearch = ""
     @Published var demoSelection = 0   // the test copy's shots only (app-menu.swift, demo())
     @Published var windowWidth: CGFloat = 0   // the window's own width (MainWindow), which decides a narrow window
     var demoAsk = false
@@ -258,8 +259,9 @@ struct ShelfView: View {
     @FocusState private var listFocused: Bool   // the list takes the keys first: ⌘A selects recordings, not text
 
     var inTrash: Bool { shelf.folder == .deleted }
+    private var query: String { search.trimmingCharacters(in: .whitespaces) }
     var shown: [Recording] {
-        let q = search.trimmingCharacters(in: .whitespaces)
+        let q = query
         return q.isEmpty ? shelf.shown : shelf.shown.filter { ($0.text ?? "").localizedStandardContains(q) }
     }
     /// Counts the edits of any recording (its text typed on the right, a file transcribed again), so that its row says them too.
@@ -363,7 +365,7 @@ struct ShelfView: View {
                     ScrollViewReader { proxy in
                         List(selection: $selection) {
                             ForEach(items) { item in
-                                Row(item: item).tag(item.object)
+                                Row(item: item, query: query).tag(item.object)
                                     .swipeActions(edge: .leading) { leading(item) }
                                     .swipeActions(edge: .trailing) {
                                         Button(role: inTrash ? nil : .destructive) { swipedAway(item.object) } label: { Image(systemName: "trash.fill").accessibilityLabel(L("Delete")) }.tint(.red)
@@ -406,7 +408,7 @@ struct ShelfView: View {
         } detail: {
             Group {
             if picked.count == 1, let r = picked.first {
-                Detail(r: r, trash: inTrash, recover: { shelf.recover([r.objectID]); selection = [] }).id(r.objectID)
+                Detail(r: r, query: query, trash: inTrash, recover: { shelf.recover([r.objectID]); selection = [] }).id(r.objectID)
             } else if picked.count > 1 {
                 Empty(symbol: "square.stack", title: String(format: L("%d Recordings Selected"), picked.count), text: "") {
                     HStack {
@@ -477,6 +479,7 @@ struct ShelfView: View {
             selection = Set(shelf.shown.prefix(n).map(\.objectID))
             if shelf.demoAsk { erasing = selection }
         }
+        .onReceive(shelf.$demoSearch) { q in if !q.isEmpty { search = q } }
         .onReceive(NotificationCenter.default.publisher(for: .NSManagedObjectContextObjectsDidChange)) { _ in edits += 1 }
         .onReceive(shelf.$newest) { id in
             guard let id else { return }
@@ -568,9 +571,10 @@ struct Row: View {
         }
     }
     let item: Item
+    var query = ""   // what the search looks for
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let t = item.text { Text(t).lineLimit(2) } else { Text(L("Not Transcribed")).foregroundStyle(.secondary) }
+            if let t = item.text { (query.isEmpty ? Text(t) : Text(foundText(t, query))).lineLimit(2) } else { Text(L("Not Transcribed")).foregroundStyle(.secondary) }
             HStack {
                 Text(when(item.created) + (item.left.map { " · " + String(format: L("%@ left"), $0) } ?? ""))
                 Spacer()
@@ -583,9 +587,87 @@ struct Row: View {
     }
 }
 
+/// Every place where the search finds the query, by the same rule that filters the list.
+func foundPlaces(_ q: String, in t: String) -> [Range<String.Index>] {
+    var all: [Range<String.Index>] = [], rest = t[...]
+    while !q.isEmpty, let hit = rest.localizedStandardRange(of: q), !hit.isEmpty { all.append(hit); rest = t[hit.upperBound...] }
+    return all
+}
+
+/// A row's text while a search is on: from its beginning when the word is in sight there, else from a few words before it, and
+/// each place on the system's find colour with black letters, as Safari marks them, in light and dark.
+func foundText(_ text: String, _ q: String) -> AttributedString {
+    // A row's two lines hold about 60 characters where the list is narrowest; what follows 400 is never seen.
+    let inSight = 40, lead = 20, most = 400
+    let flat = String(text.map { $0.isNewline ? " " : $0 })
+    guard let first = flat.localizedStandardRange(of: q) else { return AttributedString(text) }
+    var line = String(flat.prefix(most))
+    if flat.distance(from: flat.startIndex, to: first.lowerBound) > inSight {
+        var cut = flat.index(first.lowerBound, offsetBy: -lead)
+        // At the beginning of a word, unless one word fills all of it (an address).
+        if let space = flat[cut..<first.lowerBound].firstIndex(where: \.isWhitespace) { cut = flat.index(after: space) }
+        line = "…" + flat[cut...].prefix(most)
+    }
+    var out = AttributedString(line)
+    for hit in foundPlaces(q, in: line) {
+        guard let from = AttributedString.Index(hit.lowerBound, within: out), let to = AttributedString.Index(hit.upperBound, within: out) else { continue }
+        out[from..<to].backgroundColor = Color(nsColor: .findHighlightColor)
+        out[from..<to].foregroundColor = .black
+    }
+    return out
+}
+
+/// The same marks in the open text, brought to the first of them. TextEditor has no way of its own to colour a part of its text, so
+/// they are drawn over it (rendering attributes): the text itself is not touched, and what is copied or edited carries none.
+struct FoundMarks: NSViewRepresentable {
+    let query: String, text: String
+    @MainActor final class Shown { var query = "", marked = false, turn = 0 }
+    func makeCoordinator() -> Shown { Shown() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ v: NSView, context: Context) { let shown = context.coordinator; shown.turn += 1; mark(v, shown, shown.turn, tries: 10) }
+
+    // The editor takes its text a moment after the view does.
+    private func mark(_ v: NSView, _ shown: Shown, _ turn: Int, tries: Int) {
+        guard shown.marked || !query.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (tries == 10 ? 0 : 0.03)) {
+            guard shown.turn == turn else { return }
+            guard let t = v.window?.contentView.flatMap(Self.editor), t.string == text else {
+                if tries > 0 { mark(v, shown, turn, tries: tries - 1) }
+                return
+            }
+            let places = foundPlaces(query, in: text).map { NSRange($0, in: text) }, all = NSRange(location: 0, length: (text as NSString).length)
+            // Asked for in this order: the older layout manager's name alone would turn the editor back to it.
+            if let l = t.textLayoutManager, let c = l.textContentManager {
+                func range(_ r: NSRange) -> NSTextRange? {
+                    guard let from = c.location(c.documentRange.location, offsetBy: r.location) else { return nil }
+                    return NSTextRange(location: from, end: c.location(from, offsetBy: r.length))
+                }
+                if shown.marked { l.removeRenderingAttribute(.backgroundColor, for: c.documentRange); l.removeRenderingAttribute(.foregroundColor, for: c.documentRange) }
+                for r in places.compactMap(range) {
+                    l.addRenderingAttribute(.backgroundColor, value: NSColor.findHighlightColor, for: r)
+                    l.addRenderingAttribute(.foregroundColor, value: NSColor.black, for: r)
+                }
+            } else if let l = t.layoutManager {
+                l.removeTemporaryAttribute(.backgroundColor, forCharacterRange: all); l.removeTemporaryAttribute(.foregroundColor, forCharacterRange: all)
+                for r in places { l.addTemporaryAttributes([.backgroundColor: NSColor.findHighlightColor, .foregroundColor: NSColor.black], forCharacterRange: r) }
+            }
+            t.needsDisplay = true
+            // Not at every letter typed into the text: only when something else is looked for.
+            if shown.query != query, let first = places.first { t.scrollRangeToVisible(first) }
+            shown.query = query; shown.marked = !places.isEmpty
+        }
+    }
+    private static func editor(_ v: NSView) -> NSTextView? {
+        if let t = v as? NSTextView, !t.isFieldEditor { return t }
+        for s in v.subviews { if let t = editor(s) { return t } }
+        return nil
+    }
+}
+
 // The open recording: its text, which can be changed in place, and its audio.
 struct Detail: View {
     @ObservedObject var r: Recording
+    var query = ""
     var trash = false
     var recover: () -> Void = {}
     @EnvironmentObject var shelf: Shelf
@@ -608,6 +690,7 @@ struct Detail: View {
                 .font(.title3)
                 .scrollContentBackground(.hidden)
                 .padding(.horizontal, 14).padding(.top, 10)
+                .background(FoundMarks(query: query, text: draft))
                 .onAppear { draft = r.text ?? "" }
                 .onChange(of: draft) { t in History.shared.edit(r, text: t) }
                 .onReceive(r.objectWillChange) { _ in DispatchQueue.main.async { if (r.text ?? "") != draft { draft = r.text ?? "" } } }
