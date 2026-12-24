@@ -1162,7 +1162,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     case .success(let text):
                         let done = !text.isEmpty && History.shared.rescued(r, text: text, model: model)
                         if done || text.isEmpty || r.text != nil || r.managedObjectContext == nil { History.tried(id) }
-                        if !done, !text.isEmpty, r.text == nil, r.managedObjectContext != nil { History.tryLater(id); self.notKept(copy: false) }   // not written: made again at the next launch
+                        if !done, !text.isEmpty, r.text == nil, r.managedObjectContext != nil {    // not written: made again at the next launch
+                            History.tryLater(id)
+                            self.afterThePaste { report(L("The history could not be written"), L("The text of a recording cut off when STT last ended is made again when it next starts. Its sound is in Recently Deleted.")) }
+                        }
                         guard done else { return }
                         Shelf.shared.reload()
                     case .failure(Failure.stopped): break
@@ -1430,7 +1433,10 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             a.runModal()
         }
     }
-    var lastLost = false   // a whole dictation gave no text (shared/intents.swift)
+    var lastLost = false { didSet { if lastLost { lostAt = Date() } } }   // a whole dictation gave no text (shared/intents.swift)
+    private var lostAt = Date.distantPast
+    // The lost one has its text now (its record was made as it was lost); an older one read again says nothing of it.
+    func found(_ r: Recording) { if let c = r.created, abs(c.timeIntervalSince(lostAt)) < 60 { lastLost = false } }
     // Ambo went while its text was being made: the text is on the clipboard.
     func waits() { if !recording { NSSound(named: "Tink")?.play() } }
     // Whether its sound is kept.
@@ -1457,7 +1463,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     } }
     let alerts = true   // STT names the microphone and opens the setting: Ambo adds no alert of its own
 
-    private var lostCall = false, saidCall: Set<Recorder.CallMissed> = []
+    private var lostCall = false, saidCall: [Recorder.CallMissed: Date] = [:]
     private func sayLostMicrophone() {
         if lostCall, !recording {
             lostCall = false
@@ -1476,7 +1482,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if let why {
             mute.off()
             NSSound.beep()
-            report(why, field && link == nil ? "" : L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
+            report(why, field && link == nil ? L(History.shared.keep == .never ? "A password field is active: nothing of it is kept." : "A password field is active: its sound will be in Recently Deleted.") : L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
         }
         recording = false
         stopping = true
@@ -1492,8 +1498,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
             let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
             soundBack()
-            // Each kind once: an alert after every dictation of a call took the app the person was in.
-            if let missed = recorder.callMissed, saidCall.insert(missed).inserted { lostCall = true }
+            // Each kind once in twelve hours: an alert after every dictation of a call took the app the person was in.
+            if let missed = recorder.callMissed, Date().timeIntervalSince(saidCall[missed] ?? .distantPast) > 12 * 3600 { saidCall[missed] = Date(); lostCall = true }
             if dead {
                 saved?.discard()
                 handOut("")

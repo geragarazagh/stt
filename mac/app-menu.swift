@@ -114,7 +114,7 @@ extension App {
                 // Before the load, not after: a load that throws has already let the model in use go (Engine.load), so
                 // the one in use comes back whether the other one loaded or not.
                 defer { if !same { try? engine.load(path: back.path.path) } }
-                if !same { try engine.load(path: m.path.path) }
+                if engine.path != m.path.path || !engine.loaded { try engine.load(path: m.path.path) }   // not the one in use either, when it had failed
                 return try engine.transcribe(pcm) { _ in
                     if same { engine.letOthersThrough() }
                     return engine.path == m.path.path   // another one was chosen meanwhile: half a text by each is neither's
@@ -126,9 +126,10 @@ extension App {
                 // Corrected by hand while it was being read again: the person's words stay.
                 case .success(let text) where !text.isEmpty && r.text == was:
                     Shelf.shared.reread(r, text, m.id)
-                    if r.text == text, History.shared.all().first == r { self.lastLost = false }   // the last dictation has its text now
+                    if r.text == text { self.found(r) }
                 case .success(let text) where !text.isEmpty: break
                 case .success: report(L("Transcription failed"), L("No speech found"))
+                case .failure(Failure.stopped): report(L("Transcription failed"), L("Another model was chosen meanwhile. The text is as it was."))
                 case .failure(let e): report(L("Transcription failed"), "\(e)")
                 }
             }
