@@ -637,6 +637,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                    L("In Recently Deleted for 30 days. Recover makes the text again."))
         }
         toRescue = History.shared.waitingForText(History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language")))
+        if History.shared.withheldTaken > 0 { report(L("A recording was cut off over a password field"), L("Its sound is in Recently Deleted.")) }
         Shelf.shared.reload()
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
         // background (Open at Login) with nothing to say.
@@ -1396,6 +1397,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // What ambo.swift, the same file in both editions, asks of the app.
     func readingBegan() { dictating += 1 }
     func readingEnded(_ r: Recording?) {
+        if r != nil { lastLost = false }
         sayLostMicrophone()
         dictating -= 1
         settlePhase()
@@ -1403,11 +1405,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     }
     // The words are not lost with the reading: the sound waits in Recently Deleted. Ambo says that it failed.
     func notRead(_ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?, _ error: Error) {
+        lastLost = true
         let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)
         History.shared.settle(saved, pcm, kept: kept)
         if kept != nil { Shelf.shared.reload() }
     }
     private func sayWithheld(_ kept: Recording?) {
+        lastLost = true
         if kept != nil { Shelf.shared.reload() }
         settlePhase()
         sayLostMicrophone()
@@ -1419,10 +1423,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             a.runModal()
         }
     }
+    var lastLost = false   // a whole dictation gave no text (shared/intents.swift)
     // Ambo went while its text was being made: the text is on the clipboard.
     func waits() { if !recording { NSSound(named: "Tink")?.play() } }
     // Whether its sound is kept.
     func noSpeech(_ pcm: [Float], _ m: ASRModel?, _ language: String?) -> Bool {
+        lastLost = true
         guard History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language) != nil else { return false }
         Shelf.shared.reload()
         return true
@@ -1433,7 +1439,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func notKept(copy: Bool) {   // `copy`: there is one on disk (none of what came from a phone)
         guard !saidNotKept else { return }
         saidNotKept = true
-        afterThePaste { report(L("The history could not be written"), L(copy ? "New dictations are not in the list. Their sound is kept and tried again when STT next starts." : "New dictations are not in the list.")) }
+        afterThePaste { report(L("The history could not be written"), L(copy ? "New dictations are not in the list. What the disk took of their sound is tried again when STT next starts." : "New dictations are not in the list.")) }
     }
     // The ⌘V of a text is on its way for a moment after its delivery: an alert at once took it in its app's place.
     private func afterThePaste(_ f: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { afterThisBlock(f) } }
@@ -1531,6 +1537,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     self.handOut(text, to: waiters)
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
                     let lost = text.isEmpty && pcm.count >= 5 * 16000 && !self.noSpeech(pcm, m, language)
+                    if !text.isEmpty { self.lastLost = false }
                     History.shared.add(text: text, samples: pcm, model: m?.id ?? "", language: language) { r in
                         // Not taken by the history (a full disk, a damaged store): the copy waits for the next launch.
                         if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() } else { self.notKept(copy: saved != nil) }
@@ -1540,6 +1547,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             } catch {
                 DispatchQueue.main.async {
                     self.dictating -= 1
+                    self.lastLost = true
                     self.settlePhase()
                     self.handOut("", to: waiters)   // a shortcut does not wait for the alert to be answered
                     afterThisBlock {
