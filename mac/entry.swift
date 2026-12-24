@@ -637,7 +637,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                    L("In Recently Deleted for 30 days. Recover makes the text again."))
         }
         toRescue = History.shared.waitingForText(History.shared.takeUnfinished(model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language")))
-        if History.shared.withheldTaken > 0 { report(L("A recording was cut off over a password field"), L("Its sound is in Recently Deleted.")) }
+        if History.shared.withheldTaken > 0 { report(L("A recording has no text"), L("It was cancelled or cut off over a password field before STT last ended. Its sound is in Recently Deleted.")) }
         Shelf.shared.reload()
         // No model: the Settings window, where the model is chosen. Otherwise the main window, unless STT started in the
         // background (Open at Login) with nothing to say.
@@ -793,7 +793,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         RecordingOrder.shared.set(cancelKey: nil)
         keyTap?.stop()
         keyTap = nil
-        if recording || stopping { writtenDown(recorder.stop(), call: true)?.settle(); soundBack() }   // found again at the next launch
+        if recording || stopping {
+            let copy = writtenDown(recorder.stop(), call: true)
+            if link == nil { copy?.withheld(passwordField()) }
+            copy?.settle(); soundBack()
+        }   // found again at the next launch
         control.stop()
         download?.cancel()
         for m in allModels { try? FileManager.default.removeItem(at: m.path.appendingPathExtension("part")) }
@@ -1158,10 +1162,12 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     case .success(let text):
                         let done = !text.isEmpty && History.shared.rescued(r, text: text, model: model)
                         if done || text.isEmpty || r.text != nil || r.managedObjectContext == nil { History.tried(id) }
+                        if !done, !text.isEmpty, r.text == nil, r.managedObjectContext != nil { History.tryLater(id); self.notKept(copy: false) }   // not written: made again at the next launch
                         guard done else { return }
                         Shelf.shared.reload()
                     case .failure(Failure.stopped): break
                     case .failure(Failure.noModel): History.tryLater(id); self.toRescue.append(r)
+                    case .failure where r.managedObjectContext == nil: History.tried(id)   // erased meanwhile
                     case .failure(let e): report(L("Transcription failed"), "\(e)\n" + L("The recording was cut off when STT last ended. It is in Recently Deleted."))
                     }
                 }
@@ -1283,7 +1289,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
     }
 
-    private func noSoundAlert(_ name: String) { afterThisBlock { self.showNoSound(name) } }
+    private func noSoundAlert(_ name: String) { lastLost = true; afterThisBlock { self.showNoSound(name) } }
     private func showNoSound(_ name: String) {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
@@ -1378,6 +1384,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         link?.say(["is": "cancelled"])
         // To Recently Deleted, as anything else thrown away (history.swift, addCancelled).
         guard keep else { saved?.discard(); return }
+        saved?.withheld(true)   // left on disk by a history that takes nothing, it is not made into a text at the next launch either
         let kept = History.shared.addCancelled(samples: pcm, model: current?.id ?? "", language: UserDefaults.standard.string(forKey: "language"))
         History.shared.settle(saved, pcm, kept: kept)
         if kept != nil { Shelf.shared.reload() }
@@ -1437,15 +1444,20 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // A history that takes nothing was found out only by missing it. Once in a run: the next dictations are pasted as this one was.
     private var saidNotKept = false
     func notKept(copy: Bool) {   // `copy`: there is one on disk (none of what came from a phone)
+        lastLost = true
         guard !saidNotKept else { return }
         saidNotKept = true
         afterThePaste { report(L("The history could not be written"), L(copy ? "New dictations are not in the list. What the disk took of their sound is tried again when STT next starts." : "New dictations are not in the list.")) }
     }
     // The ⌘V of a text is on its way for a moment after its delivery: an alert at once took it in its app's place.
-    private func afterThePaste(_ f: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { afterThisBlock(f) } }
+    private func afterThePaste(_ f: @escaping @MainActor () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        // Nor over the next recording, or before its text is pasted.
+        guard !self.recording, !self.stopping, self.dictating == 0 else { self.afterThePaste(f); return }
+        afterThisBlock(f)
+    } }
     let alerts = true   // STT names the microphone and opens the setting: Ambo adds no alert of its own
 
-    private var lostCall = false, saidCall = false
+    private var lostCall = false, saidCall: Set<Recorder.CallMissed> = []
     private func sayLostMicrophone() {
         if lostCall, !recording {
             lostCall = false
@@ -1459,13 +1471,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // `byItself`: nobody pressed the key, and this says why. Heard and said now, not once the text is made: the person may
     // still be speaking.
     func finish(byItself why: String? = nil) {
+        // At the press: where the person wants the text, and whether that is a password field.
+        let front = why != nil ? Self.nobody : Self.front, field = passwordField()
         if let why {
             mute.off()
             NSSound.beep()
-            report(why, L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
+            report(why, field && link == nil ? "" : L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
         }
-        // At the press: where the person wants the text, and whether that is a password field.
-        let front = why != nil ? Self.nobody : Self.front, field = why == nil && passwordField()
         recording = false
         stopping = true
         levelTimer?.invalidate()
@@ -1480,8 +1492,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
             let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
             soundBack()
-            // Zeros are also a call in which nobody spoke: that is said once.
-            if recorder.callMissed == .refused || recorder.callMissed == .silent && !saidCall { lostCall = true; saidCall = true }
+            // Each kind once: an alert after every dictation of a call took the app the person was in.
+            if let missed = recorder.callMissed, saidCall.insert(missed).inserted { lostCall = true }
             if dead {
                 saved?.discard()
                 handOut("")
@@ -1530,7 +1542,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         dictating += 1
         engine.aheadOfFiles {
             do {
-                let text = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path)
+                let text = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
                 DispatchQueue.main.async {
                     self.deliver(text, into: front)
                     Shelf.shared.expected = shown
@@ -1538,7 +1550,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     // Speech that came back as nothing is not thrown away with it; under 5 s it is a slip of the key.
                     let lost = text.isEmpty && pcm.count >= 5 * 16000 && !self.noSpeech(pcm, m, language)
                     if !text.isEmpty { self.lastLost = false }
-                    History.shared.add(text: text, samples: pcm, model: m?.id ?? "", language: language) { r in
+                    History.shared.add(text: text, samples: pcm, model: models.first { $0.path.path == by }?.id ?? m?.id ?? "", language: language) { r in
                         // Not taken by the history (a full disk, a damaged store): the copy waits for the next launch.
                         if r != nil || text.isEmpty && !lost || History.shared.keep == .never { saved?.discard() } else { self.notKept(copy: saved != nil) }
                         self.readingEnded(r)

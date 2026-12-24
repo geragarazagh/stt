@@ -86,7 +86,7 @@ extension App {
             if a.runModal() != .alertFirstButtonReturn { rebuildKeep(); return }
         }
         Store.shared.set(new.string, Keep.key)
-        History.shared.purge()
+        History.shared.purge(now: true)
         Shelf.shared.reload()
         rebuildKeep()
     }
@@ -115,7 +115,10 @@ extension App {
                 // the one in use comes back whether the other one loaded or not.
                 defer { if !same { try? engine.load(path: back.path.path) } }
                 if !same { try engine.load(path: m.path.path) }
-                return try engine.transcribe(pcm) { _ in if same { engine.letOthersThrough() }; return true }
+                return try engine.transcribe(pcm) { _ in
+                    if same { engine.letOthersThrough() }
+                    return engine.path == m.path.path   // another one was chosen meanwhile: half a text by each is neither's
+                }
             }
             DispatchQueue.main.async {
                 Shelf.shared.busy.remove(id)
@@ -123,6 +126,7 @@ extension App {
                 // Corrected by hand while it was being read again: the person's words stay.
                 case .success(let text) where !text.isEmpty && r.text == was:
                     Shelf.shared.reread(r, text, m.id)
+                    if r.text == text, History.shared.all().first == r { self.lastLost = false }   // the last dictation has its text now
                 case .success(let text) where !text.isEmpty: break
                 case .success: report(L("Transcription failed"), L("No speech found"))
                 case .failure(let e): report(L("Transcription failed"), "\(e)")
