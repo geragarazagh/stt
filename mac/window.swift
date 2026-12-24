@@ -82,8 +82,8 @@ func startInBackgroundIfAtLogin() {
 
 
 // Carbon's handler is a C function and can capture nothing.
-private var onHotKey: ((TimeInterval) -> Void)?
-private var onHotKeyUp: ((TimeInterval) -> Void)?
+private var onHotKey: ((UInt32, Bool, TimeInterval, Bool) -> Void)?   // which key, down or up, when, whether Secure Input was on
+private let mainKey: UInt32 = 1, cancelsKey: UInt32 = 2
 
 // An alert from inside a block of the main queue would hold the queue until it is closed, and with it the key: the same thing
 // a turn later, from the run loop itself, holds nothing.
@@ -134,8 +134,10 @@ final class AppIconView: NSImageView {
     var hotKey: EventHotKeyRef?
     var cancelKey: Shortcut? { didSet { onStateChange?() } } // a second recorded key, for an app that has something to cancel
     var recordingCancel = false
-    var tapOwnsKeys = false  // an app with its own event tap hears macOS's keys too, so they are allowed
+    var tapOwnsKeys = false  // an app with its own event tap hears macOS's keys too, so they are allowed; the Carbon key counts only where the tap is deaf (heard)
     var onStateChange: (() -> Void)?
+    private let pressed: (TimeInterval) -> Void, released: ((TimeInterval) -> Void)?
+    var cancelPressed: (() -> Void)?
     let extra: NSView?       // an app's own rows, between Open at Login and the links
     let above: NSView?       // an app's own rows above the shortcuts (STT: model and language, the choices the rest depends on)
     var recording = false { didSet { onStateChange?() } }
@@ -159,6 +161,8 @@ final class AppIconView: NSImageView {
         self.above = above
         self.name = name
         self.github = github
+        pressed = action
+        released = release
         let id = Bundle.main.bundleIdentifier ?? ""
         login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
@@ -169,14 +173,17 @@ final class AppIconView: NSImageView {
         panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 340, height: 306 + (defaultCancel == nil ? 0 : 34) + (extra?.frame.height ?? 0) + (above.map { $0.frame.height + 18 } ?? 0)), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
 
-        onHotKey = action
-        onHotKeyUp = release
+        onHotKey = { [weak self] which, down, at, secure in MainActor.assumeIsolated { self?.heard(which, down, at, secure: secure) } }
         var specs = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                      EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
         InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             let at = ProcessInfo.processInfo.systemUptime   // when the key moved: the press may still be starting the recording
-            DispatchQueue.main.async { if pressed { onHotKey?(at) } else { onHotKeyUp?(at) } }
+            let secure = IsSecureEventInputEnabled()
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            let which = id.id
+            DispatchQueue.main.async { onHotKey?(which, pressed, at, secure) }
             return noErr
         }, 2, &specs, nil, nil)
 
@@ -323,7 +330,7 @@ final class AppIconView: NSImageView {
             cancelButton.setAccessibilityLabel("\(L("Cancel Recording")), \(cancelButton.title)")
         }
         // macOS keeps this one for itself, and only the event tap, which Accessibility gives, takes it first. The default key
-        // even with macOS's own shortcut for it switched off: registered without an error, it never comes (measured 2026-11-05).
+        // even with macOS's own shortcut for it switched off: registered without an error, it never comes (measured on macOS 26, 2026-11-05).
         status.stringValue = !tapOwnsKeys && (shortcut == standard || takenByMacOS(shortcut)) ? L("Works once Accessibility is allowed") : ""
         refreshLogin()
     }
@@ -373,11 +380,30 @@ final class AppIconView: NSImageView {
 
     // MARK: hot key
 
+    // With the event tap at work the Carbon keys stand in for it in one place: while the cursor is in a password field (Secure Input)
+    // macOS gives a tap no key at all, and a dictation could be neither ended nor cancelled there. A registered hot key comes
+    // through (macOS 27.2, 2026-12-24, both keys over a real NSSecureTextField). Everywhere else the tap has taken the press already.
+    private var downHere = false
+    private func heard(_ which: UInt32, _ down: Bool, _ at: TimeInterval, secure: Bool) {
+        guard !tapOwnsKeys || secure || !down && downHere else { return }
+        if which == cancelsKey { if down { cancelPressed?() }; return }
+        downHere = down
+        if down { pressed(at) } else { released?(at) }
+    }
+
+    // While a recording runs, and only beside the tap: without Accessibility there is no cancel key, as before.
+    private var cancelHotKey: EventHotKeyRef?, cancelHeld: Shortcut?
+    func holdCancel(_ s: Shortcut?) {
+        guard s != cancelHeld else { return }
+        if let cancelHotKey { UnregisterEventHotKey(cancelHotKey) }
+        cancelHotKey = nil; cancelHeld = s
+        guard let s else { return }
+        RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x4B45_5931), id: cancelsKey), GetApplicationEventTarget(), 0, &cancelHotKey)
+    }
+
     func register(_ s: Shortcut) -> OSStatus {
         unregister()
-        // With the window in front a Carbon key fires even though the tap took the key, and one press would count twice.
-        if tapOwnsKeys { return noErr }
-        let id = EventHotKeyID(signature: OSType(0x4B45_5931), id: 1)
+        let id = EventHotKeyID(signature: OSType(0x4B45_5931), id: mainKey)
         return RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), id, GetApplicationEventTarget(), 0, &hotKey)
     }
 
