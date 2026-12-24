@@ -379,8 +379,8 @@ struct ShelfView: View {
                             scroll(proxy, to: selection)
                         }
                         // Chosen here and not by a click: the open one was out of sight in a list scrolled down.
-                        .onReceive(shelf.$newest) { id in if let id { DispatchQueue.main.async { scroll(proxy, to: [id]) } } }
-                        .onReceive(shelf.$returned) { ids in if !ids.isEmpty { DispatchQueue.main.async { scroll(proxy, to: ids) } } }
+                        .onChange(of: shelf.newest) { id in if let id { DispatchQueue.main.async { scroll(proxy, to: [id]) } } }
+                        .onChange(of: shelf.returned) { ids in if !ids.isEmpty { DispatchQueue.main.async { scroll(proxy, to: ids) } } }
                         .onDeleteCommand { remove(selection) }
                         .onCopyCommand {
                             Shelf.inOrder(picked).isEmpty ? [] : [NSItemProvider(object: Shelf.inOrder(picked).joined(separator: "\n\n") as NSString)]
