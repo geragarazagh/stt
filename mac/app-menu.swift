@@ -86,7 +86,7 @@ extension App {
             if a.runModal() != .alertFirstButtonReturn { rebuildKeep(); return }
         }
         Store.shared.set(new.string, Keep.key)
-        History.shared.purge(now: true)
+        History.shared.purge(now: gone > 0)   // said yes to
         Shelf.shared.reload()
         rebuildKeep()
     }
