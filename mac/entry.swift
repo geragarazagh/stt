@@ -338,7 +338,7 @@ func notBluetooth() -> AudioDeviceID? {
 struct KeyTapState: Equatable, Sendable {
     var shortcut: Shortcut
     var cancelKey: Shortcut?
-    var isRecording: Bool
+    var canCancel: Bool   // a recording runs, or its text is not given out yet
     var capturingShortcut: Bool
 }
 
@@ -425,7 +425,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             }
             // With another app recording too (Pixlift's screen recording, also ⌘Esc), the press is STT's only if
             // STT's recording started last (order.swift); otherwise it goes on to that app.
-            if s.isRecording, let c = s.cancelKey, key == c.key && mods == c.mods, RecordingOrder.shared.isLatest(key: key, mods: mods) {
+            if s.canCancel, let c = s.cancelKey, key == c.key && mods == c.mods, RecordingOrder.shared.isLatest(key: key, mods: mods) {
                 dispatch(.cancel)
                 swallowUp = key
                 swallowIsShortcut = false
@@ -570,7 +570,13 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     let recorder = Recorder()
     let mute = Mute()
     let media = Media()
-    var recording = false { didSet { syncTapState() } }
+    var recording = false {
+        didSet {
+            // A later recording than the one whose text is being made: Pixlift is told of a new start (order.swift).
+            if recording, !landings.isEmpty { RecordingOrder.shared.set(cancelKey: nil) }
+            syncTapState()
+        }
+    }
     var keyTap: KeyTap?
     var pressedAt: TimeInterval?   // uptime
     var starting = false, releasedAt: TimeInterval?   // let go while the recording was still being started
@@ -606,8 +612,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         window?.onStateChange = { [weak self] in self?.syncTapState() }
         window?.cancelPressed = { [weak self] in
             // As the tap asks (KeyTap): with Pixlift recording too, the press belongs to whichever began last.
-            guard let self, self.recording, let c = self.window?.cancelKey, RecordingOrder.shared.isLatest(key: c.key, mods: c.mods) else { return }
-            self.cancel()
+            guard let self, self.recording || !self.landings.isEmpty, let c = self.window?.cancelKey, RecordingOrder.shared.isLatest(key: c.key, mods: c.mods) else { return }
+            self.cancelByKey()
         }
         RecordingOrder.shared.listen()   // which recording ⌘Esc cancels when Pixlift records too
         if let content = window?.panel.contentView {
@@ -654,6 +660,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         }
         control.edit = { [weak self] c in
             let r: (ok: Bool, answer: String)
+            if c.first == "record", c.count == 2 { return self?.record(c[1]) ?? "STT is not ready." }
             switch (c.first, c.count) {
             case ("add-word", 2): r = Words.add(word: c[1])
             case ("add-pair", 3): r = Words.add(heard: c[1], written: c[2])
@@ -699,7 +706,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         return KeyTapState(
             shortcut: window.shortcut,
             cancelKey: window.cancelKey,
-            isRecording: recording,
+            canCancel: recording || !landings.isEmpty,
             capturingShortcut: window.recording && window.panel.isKeyWindow
         )
     }
@@ -709,8 +716,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         keyTap?.update(state: state)
         // Only with the event tap at work is there a cancel key, its own or, over a password field, the hot key beside it: without
         // Accessibility there is none to tell the others about.
-        RecordingOrder.shared.set(cancelKey: state.isRecording && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
-        window?.holdCancel(state.isRecording && keyTap != nil ? state.cancelKey : nil)
+        RecordingOrder.shared.set(cancelKey: state.canCancel && keyTap != nil ? state.cancelKey.map { ($0.key, $0.mods) } : nil)
+        window?.holdCancel(state.canCancel && keyTap != nil ? state.cancelKey : nil)
     }
 
     // Some app's Accessibility changed, perhaps this one's; the answer may lag behind the news. AXIsProcessTrusted can go on
@@ -773,7 +780,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case .released(let at):
             released(at: at)
         case .cancel:
-            cancel()
+            cancelByKey()
         case .recorded(let key, let mods):
             if window?.recording == true, window?.panel.isKeyWindow == true {
                 window?.recorded(key: key, mods: mods)
@@ -1383,11 +1390,11 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         settlePhase()
         link?.say(["is": "cancelled"])
         guard keep else { saved?.discard(); return }
-        saved?.cancelled()   // left on disk by a history that takes nothing, it does not come back into the list at the next launch
-        let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)
-        History.shared.settle(saved, pcm, kept: kept)
-        if kept != nil { Shelf.shared.reload() }
-        guard let kept, m != nil else { forget(n); return }
+        cancelled(pcm, n, m, language, saved: saved)
+    }
+    // Its text is made after all, for Recently Deleted.
+    private func cancelled(_ pcm: [Float], _ n: Int, _ m: ASRModel?, _ language: String?, saved: Unfinished?) {
+        guard let kept = throwAway(pcm, m, language, saved: saved), m != nil else { forget(n); return }
         nonisolated(unsafe) let r = kept   // touched on the main thread alone
         let engine = self.engine
         Shelf.shared.busy.insert(kept.objectID)
@@ -1396,11 +1403,74 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             DispatchQueue.main.async {
                 Shelf.shared.busy.remove(r.objectID)
                 self.forget(n)
-                // Erased meanwhile, or taken back and read: left as it is.
-                guard let text, !text.isEmpty, r.managedObjectContext != nil, !r.isDeleted, r.text == nil else { return }
-                History.shared.reread(r, text: text, model: models.first { $0.path.path == by }?.id ?? m?.id)
-                Shelf.shared.reload()
+                self.textForCancelled(r, text, by: by, m)
             }
+        }
+    }
+
+    // From the press that ends a dictation until its text is given out the cancel key still takes it back (his word 2026-12-24): nothing
+    // is pasted or copied, and it goes where any cancelled one goes. The one said last first. Not one that ended by itself: its text
+    // goes into no app, and the person presses that key for something else.
+    final class Landing {
+        let number: Int
+        var cancelled = false, kept: Recording?
+        var takeBack: (() -> Void)?   // nil while the last word is still being recorded: the end of that looks at `cancelled`
+        init(_ number: Int) { self.number = number }
+    }
+    var landings: [Landing] = [] { didSet { syncTapState() } }
+    @discardableResult func cancelByKey() -> Bool {
+        if recording { cancel(); return true }
+        guard let l = landings.popLast() else { return false }
+        l.cancelled = true
+        l.takeBack?()
+        return true
+    }
+    // Its text is there, or the failure: false, it was taken back meanwhile.
+    func landed(_ l: Landing?) -> Bool {
+        guard let l else { return true }
+        landings.removeAll { $0 === l }
+        return !l.cancelled
+    }
+    // Taken back while its text is being made: the sound goes at once, the text follows when the reading is over (readTakenBack).
+    func takenBack(_ l: Landing, _ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?) {
+        l.kept = throwAway(pcm, m, language, saved: saved)
+        if let r = l.kept { Shelf.shared.busy.insert(r.objectID) }
+        dictating -= 1
+        settlePhase()
+    }
+    func readTakenBack(_ l: Landing?, text: String?, by: String?, _ m: ASRModel?) {
+        guard let r = l?.kept else { return }
+        Shelf.shared.busy.remove(r.objectID)
+        textForCancelled(r, text, by: by, m)
+    }
+    // A cancelled dictation's sound into Recently Deleted.
+    private func throwAway(_ pcm: [Float], _ m: ASRModel?, _ language: String?, saved: Unfinished?) -> Recording? {
+        saved?.cancelled()   // left on disk by a history that takes nothing, it does not come back into the list at the next launch
+        let kept = History.shared.addCancelled(samples: pcm, model: m?.id ?? "", language: language)
+        History.shared.settle(saved, pcm, kept: kept)
+        if kept != nil { Shelf.shared.reload() }
+        return kept
+    }
+    private func textForCancelled(_ r: Recording, _ text: String?, by: String?, _ m: ASRModel?) {
+        // Erased meanwhile, or taken back and read: left as it is.
+        guard let text, !text.isEmpty, r.managedObjectContext != nil, !r.isDeleted, r.text == nil else { return }
+        History.shared.reread(r, text: text, model: models.first { $0.path.path == by }?.id ?? m?.id)
+        Shelf.shared.reload()
+    }
+
+    // `stt-cli record start | stop | cancel`: what the two keys do, for a script that must know which of them it presses.
+    func record(_ what: String) -> String {
+        switch what {
+        case "start":
+            if stopping || starting { return stillEnding }
+            if recording { return "Already recording." }
+            return control.toggle()   // answered before it starts: an alert it may raise would hold the answer back
+        case "stop":
+            guard recording else { return "Nothing is being recorded." }
+            finishByKey()
+            return "ok"
+        case "cancel": return cancelByKey() ? "ok" : "Nothing to cancel."
+        default: return "Unknown command."
         }
     }
 
@@ -1484,6 +1554,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             NSSound.beep()
             report(why, L(History.shared.keep == .never ? "Its text will be on the clipboard." : "Its text will be in the history."))
         }
+        let landing = why == nil ? Landing(recordingNumber) : nil
+        if let landing { landings.append(landing) }   // before `recording` falls: the key stays held, and this recording's start with it
         recording = false
         stopping = true
         levelTimer?.invalidate()
@@ -1495,22 +1567,31 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             // Stopped before the 3 seconds were over (a short phrase with the key held), and not a sound came in it.
             let seconds = Date().timeIntervalSince(Shelf.shared.started)
             let dead = seconds >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
+            let goes = landing?.cancelled == true
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
             let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let m = current, language = UserDefaults.standard.string(forKey: "language")
             soundBack()
             // Each kind once in twelve hours: an alert after every dictation of a call took the app the person was in.
             if let missed = recorder.callMissed, Date().timeIntervalSince(saidCall[missed] ?? .distantPast) > 12 * 3600 { saidCall[missed] = Date(); lostCall = true }
             if dead {
-                saved?.discard()
+                saved?.discard(); _ = landed(landing)
                 handOut("")
                 settlePhase()
                 link?.say(["is": "cancelled"])   // the alert here names the microphone
-                noSoundAlert(name)
+                if !goes { noSoundAlert(name) }
+                return
+            }
+            if goes {
+                handOut("")
+                settlePhase()
+                link?.say(["is": "cancelled"])
+                cancelled(pcm, recordingNumber, m, language, saved: saved)
                 return
             }
             if let l = link {
-                transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters())
-            } else { transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters()) }
+                transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters(), landing: landing)
+            } else { transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters(), landing: landing) }
         }
     }
 
@@ -1523,17 +1604,24 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends. If recognition fails it can be
     // tried again; left at that, its sound waits in Recently Deleted.
-    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void]) {
+    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void], landing: Landing? = nil) {
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         // Ended in STT's own window: it is opened there, but not over a text being corrected when the key was pressed.
         let shown = front == nil && (Shelf.shared.byButton || !Shelf.shared.writing())
         Shelf.shared.byButton = false
         dictating += 1
+        landing?.takeBack = { [weak landing] in
+            guard let landing else { return }
+            self.handOut("", to: waiters)
+            self.takenBack(landing, pcm, m, language, saved: saved)
+        }
+        nonisolated(unsafe) let landing = landing   // touched on the main thread alone
         engine.aheadOfFiles {
             do {
                 let text = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
                 DispatchQueue.main.async {
+                    guard self.landed(landing) else { self.readTakenBack(landing, text: text, by: by, m); return }
                     self.deliver(text, into: front)
                     Shelf.shared.expected = shown
                     self.handOut(text, to: waiters)
@@ -1548,6 +1636,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 }
             } catch {
                 DispatchQueue.main.async {
+                    guard self.landed(landing) else { self.readTakenBack(landing, text: nil, by: nil, m); return }   // its sound is kept
                     self.dictating -= 1
                     self.lastLost = true; self.lostID = nil
                     self.settlePhase()

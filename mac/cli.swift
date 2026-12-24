@@ -4,6 +4,7 @@
 //   stt-cli FILE...                              each file's text to standard output, with the model, language and dictionary set in the app
 //   stt-cli --srt FILE...                        the same as subtitles (SubRip)
 //   stt-cli --toggle                             starts or stops a recording in the running app, as its key does
+//   stt-cli record start | stop | cancel         the recording key and the cancel key, for a script
 //   stt-cli --add-word WORD                      adds a word to the dictionary of the running app (dictionary.swift, Words.add)
 //   stt-cli --remove-word WORD                   removes a word from the dictionary of the running app
 //   stt-cli --add-pair HEARD WRITTEN             adds a replacement: what a model writes, and what to write instead
@@ -98,6 +99,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     let usage = """
     Usage: \(cliName) [--srt] FILE...                              prints the text of each audio or video file
            \(cliName) --toggle                                     starts or stops a recording in STT
+           \(cliName) record start | stop | cancel                as the recording key and the cancel key do
            \(cliName) --add-word WORD                              adds a name or term to STT's dictionary, spelled as it should be written
            \(cliName) --remove-word WORD                           removes a word from STT's dictionary
            \(cliName) --add-pair HEARD WRITTEN                     adds a replacement: what the model writes, and what to write instead
@@ -112,6 +114,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     var run: (() -> Never)?
     switch rest.first {
     case "--toggle": run = rest.count == 1 ? { toggle() } : { fail(usage) }
+    case "record" where rest.count == 2 && ["start", "stop", "cancel"].contains(rest[1]): run = { record(rest[1]) }
     case "--add-word": run = rest.count == 2 ? { ask(["add-word", rest[1]]) } : { fail(usage) }
     case "--remove-word": run = rest.count == 2 ? { ask(["remove-word", rest[1]]) } : { fail(usage) }
     case "--add-pair": run = rest.count == 3 ? { ask(["add-pair", rest[1], rest[2]]) } : { fail(usage) }
@@ -305,6 +308,23 @@ private func isRunning() -> Bool {
 }
 
 private func toggle() -> Never {
+    needMicrophone()
+    send("toggle\n")
+}
+
+// record start | stop | cancel. Starting and stopping ask what --toggle asks (above); cancelling records nothing and gives nothing out.
+private func record(_ what: String) -> Never {
+    if what != "cancel" { needMicrophone() }
+    // A start straight after a stop: the third of a second in which that recording ends is waited out.
+    let line = String(decoding: (try? JSONSerialization.data(withJSONObject: ["record", what])) ?? Data(), as: UTF8.self) + "\n"
+    var text = request(line)
+    for _ in 0..<20 where text == stillEnding { usleep(100_000); text = request(line) }
+    answered(text)
+}
+
+let stillEnding = "The last recording is still ending: try again."
+
+private func needMicrophone() {
     switch microphoneAccess() {
     case .authorized: break
     case .notDetermined:
@@ -314,7 +334,6 @@ private func toggle() -> Never {
         if done.wait(timeout: .now() + 120) == .timedOut || !granted { fail("No access to the microphone for the program that ran \(cliName).") }
     default: fail("No access to the microphone for the program that ran \(cliName). It is given in System Settings > Privacy & Security > Microphone.")
     }
-    send("toggle\n")
 }
 
 // A dictionary command, as one line of JSON: the words may hold any character but a newline, and the app refuses those.
@@ -324,19 +343,25 @@ private func ask(_ command: [String]) -> Never {
 }
 
 // The answer: "ok", or "ok " and what was done (printed), or an error (printed on standard error, exit 1).
-private func send(_ line: String, edit: Bool = false) -> Never {
+private func send(_ line: String, edit: Bool = false) -> Never { answered(request(line), edit: edit) }
+
+// One line to the running app and its answer. nil: STT is not running.
+private func request(_ line: String) -> String? {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     guard fd >= 0 else { fail("socket: \(String(cString: strerror(errno)))") }
     var a = unixAddress(controlPath)
     let ok = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } } == 0
     // An agent can start it without a window: open -g -a STT --args --background
-    guard ok else { fail("STT is not running.") }
+    guard ok else { close(fd); return nil }
     _ = line.withCString { write(fd, $0, strlen($0)) }
     let answer = readSocket(fd, limit: 4096, seconds: 10, toNewline: false)
     close(fd)
     // Through printable() like any text STT hands on (engine.swift): the answer repeats the word it was given, and goes to a
     // terminal or an agent's log.
-    let text = printable(String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    return printable(String(decoding: answer, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+}
+private func answered(_ text: String?, edit: Bool = false) -> Never {
+    guard let text else { fail("STT is not running.") }
     if text == "ok" { exit(0) }
     if text.hasPrefix("ok ") { print(text.dropFirst(3)); exit(0) }
     // 0.8 and before know only --toggle.
