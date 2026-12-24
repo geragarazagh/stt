@@ -115,6 +115,7 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
     switch rest.first {
     case "--toggle": run = rest.count == 1 ? { toggle() } : { fail(usage) }
     case "record" where rest.count == 2 && ["start", "stop", "cancel"].contains(rest[1]): run = { record(rest[1]) }
+    case "record" where !FileManager.default.fileExists(atPath: "record"): run = { fail(usage) }   // mistyped, it was read as a file's name
     case "--add-word": run = rest.count == 2 ? { ask(["add-word", rest[1]]) } : { fail(usage) }
     case "--remove-word": run = rest.count == 2 ? { ask(["remove-word", rest[1]]) } : { fail(usage) }
     case "--add-pair": run = rest.count == 3 ? { ask(["add-pair", rest[1], rest[2]]) } : { fail(usage) }

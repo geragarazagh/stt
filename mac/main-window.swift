@@ -597,17 +597,17 @@ func foundPlaces(_ q: String, in t: String) -> [Range<String.Index>] {
 /// A row's text while a search is on: from its beginning when the word is in sight there, else from a few words before it, and
 /// each place on the system's find colour with black letters, as Safari marks them, in light and dark.
 func foundText(_ text: String, _ q: String) -> AttributedString {
-    // A row's two lines hold about 60 characters where the list is narrowest; what follows 400 is never seen.
-    let inSight = 40, lead = 20, most = 400
-    let flat = String(text.map { $0.isNewline ? " " : $0 })
-    guard let first = flat.localizedStandardRange(of: q) else { return AttributedString(text) }
-    var line = String(flat.prefix(most))
-    if flat.distance(from: flat.startIndex, to: first.lowerBound) > inSight {
-        var cut = flat.index(first.lowerBound, offsetBy: -lead)
+    // Where the list is narrowest a row's two lines hold about 60 letters, or 30 Chinese signs; what follows 400 is never seen.
+    let inSight = 28, lead = 14, most = 400
+    guard let first = text.localizedStandardRange(of: q) else { return AttributedString(text) }
+    var part = text.prefix(most), mark = ""
+    if let near = text.index(text.startIndex, offsetBy: inSight, limitedBy: text.endIndex), near < first.lowerBound {
+        var cut = text.index(first.lowerBound, offsetBy: -lead)
         // At the beginning of a word, unless one word fills all of it (an address).
-        if let space = flat[cut..<first.lowerBound].firstIndex(where: \.isWhitespace) { cut = flat.index(after: space) }
-        line = "…" + flat[cut...].prefix(most)
+        if let space = text[cut..<first.lowerBound].firstIndex(where: \.isWhitespace) { cut = text.index(after: space) }
+        part = text[cut...].prefix(most); mark = "…"
     }
+    let line = mark + String(part.map { $0.isNewline ? " " : $0 })
     var out = AttributedString(line)
     for hit in foundPlaces(q, in: line) {
         guard let from = AttributedString.Index(hit.lowerBound, within: out), let to = AttributedString.Index(hit.upperBound, within: out) else { continue }
@@ -654,7 +654,8 @@ struct FoundMarks: NSViewRepresentable {
             t.needsDisplay = true
             // Not at every letter typed into the text: only when something else is looked for.
             if shown.query != query, let first = places.first { t.scrollRangeToVisible(first) }
-            shown.query = query; shown.marked = !places.isEmpty
+            if !text.isEmpty { shown.query = query }   // empty, it has not been given its text yet
+            shown.marked = !places.isEmpty
         }
     }
     private static func editor(_ v: NSView) -> NSTextView? {

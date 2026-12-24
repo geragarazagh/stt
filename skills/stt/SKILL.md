@@ -51,7 +51,7 @@ If neither exists, tell the user how to install it (`brew install geragarazagh/t
 5. **Toggle live dictation**:
    ```sh
    stt-cli --toggle
-   stt-cli record start    # or stop, cancel: never the other of the two
+   stt-cli record start    # or: stop, cancel; a cancelled dictation goes to Recently Deleted, one whose text is still being made too
    ```
 
 ## Dictionary hygiene rules

@@ -646,6 +646,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if let m = current {
             load(m)
             if window?.wantedAtLaunch == true { showMain(); demo() }
+            #if TESTCOPY
+            if ProcessInfo.processInfo.environment["STT_UNSEEN"] != nil { demo() }   // with --background: nothing shows, STT_SNAP draws
+            #endif
         } else { window?.show(); demo() }   // demo(): the test copy only
         // The tap is off and nothing is under way that starting again would cut off.
         Access.shared.needed = { [weak self] in self.map { $0.keyTap == nil && $0.idle } ?? false }
@@ -1464,7 +1467,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         case "start":
             if stopping || starting { return stillEnding }
             if recording { return "Already recording." }
-            return control.toggle()   // answered before it starts: an alert it may raise would hold the answer back
+            if current == nil { return "No model: choose one in the STT window." }
+            pressed()   // its alerts come after the answer (afterThisBlock)
+            return recording ? "ok" : microphoneAccess() == .authorized ? "Recording failed." : "STT has no access to the microphone."
         case "stop":
             guard recording else { return "Nothing is being recorded." }
             finishByKey()
@@ -1650,7 +1655,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                     a.addButton(withTitle: "OK")
                     NSApp.activate(ignoringOtherApps: true)
                     switch a.runModal() {
-                    case .alertFirstButtonReturn: self.transcribe(pcm, recording: recording, into: front, saved: saved, waiters: []); return
+                    case .alertFirstButtonReturn:
+                        let again = Landing(recording); self.landings.append(again)
+                        self.transcribe(pcm, recording: recording, into: front, saved: saved, waiters: [], landing: again); return
                     case .alertSecondButtonReturn:
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString("\(L("Transcription failed"))\n\(error)", forType: .string)

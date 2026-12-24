@@ -182,6 +182,14 @@ extension App {
         guard Bundle.main.bundleIdentifier?.hasSuffix(".test") == true else { return }
         let env = ProcessInfo.processInfo.environment
         if let a = env["STT_APPEARANCE"] { NSApp.appearance = NSAppearance(named: a == "dark" ? .darkAqua : .aqua) }
+        // The main window wholly transparent and behind all others, to be drawn by STT_SNAP on a person's own Mac.
+        if env["STT_UNSEEN"] != nil, main == nil {
+            let m = MainWindow(); main = m
+            Shelf.shared.reload()
+            m.window.alphaValue = 0; m.window.ignoresMouseEvents = true; m.window.collectionBehavior = [.stationary, .ignoresCycle]
+            Shelf.shared.windowWidth = m.window.frame.width
+            m.window.orderBack(nil)
+        }
         // A picture of every window drawn by the app itself, for test machines where screencapture sees only the
         // wallpaper over ssh (macOS 13).
         if let dir = env["STT_SNAP"] {
@@ -226,9 +234,11 @@ extension App {
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.keepPicker.performClick(nil) }
         case "dictionary": window?.show(); showDictionary()
         case "select": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.demoSelection = 3 }
-        case "search":   // STT_SEARCH looked for, the first found opened
+        case "search":   // STT_SEARCH looked for, the recording number STT_AT opened; STT_TEXT: the texts of the history, a line each
+            for t in (env["STT_TEXT"] ?? "").split(separator: "\n") { History.shared.add(text: String(t), samples: [Float](repeating: 0, count: 48000), model: "", language: nil) }
+            s.reload()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.demoSearch = env["STT_SEARCH"] ?? "a" }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { s.demoSelection = Int(env["STT_AT"] ?? "1") ?? 1 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { let at = Int(env["STT_AT"] ?? "0") ?? 0; if at < s.items.count { s.returned = [s.items[at].objectID] } }
         case "confirm": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.folder = .deleted; s.demoAsk = true; s.demoSelection = 2 }
         case "deleted": DispatchQueue.main.asyncAfter(deadline: .now() + 1) { s.folder = .deleted; s.demoSelection = 1 }
         case "adds":
