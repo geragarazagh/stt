@@ -126,7 +126,8 @@ private func fail(_ s: String) -> Never { FileHandle.standardError.write((s + "\
         print("\(n) \(v)"); exit(0)
     case "--srt": run = { transcribeFromCommandLine(rest) }
     case "--help", "-h": print(usage); exit(0)
-    case nil: if named { print(usage); exit(0) }
+    // Under its own name too when a terminal runs it: a second copy started there and took the running one's socket.
+    case nil: if named || !answersForItself() { print(usage); exit(0) }
     case let a? where !a.hasPrefix("-"):
         // Under its own name STT takes a file only when it exists, so nothing a system passes at launch is read as one.
         if named || FileManager.default.fileExists(atPath: a) { run = { transcribeFromCommandLine(rest) } }

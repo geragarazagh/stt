@@ -70,16 +70,18 @@ private func takenByMacOS(_ s: Shortcut) -> Bool {
 func startInBackgroundIfAtLogin() {
     guard CommandLine.arguments.contains("--login") else { return }
     let me = ProcessInfo.processInfo.processIdentifier
-    if !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains(where: { $0.processIdentifier != me }) {
+    // At login macOS may still be too busy to open anything: asked again, since nobody would see that the app is missing.
+    for i in 0..<5 {
+        if i > 0 { sleep(2) }
+        // Opened meanwhile by somebody else: another `open` would only bring up its window.
+        if NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains(where: { $0.processIdentifier != me }) { exit(0) }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         p.arguments = ["-g", Bundle.main.bundlePath, "--args", "--background"]
-        try? p.run()
-        p.waitUntilExit()
+        if (try? p.run()) != nil { p.waitUntilExit(); if p.terminationStatus == 0 { exit(0) } }
     }
-    exit(0)
+    exit(1)
 }
-
 
 // Carbon's handler is a C function and can capture nothing.
 private var onHotKey: ((UInt32, Bool, TimeInterval, Bool) -> Void)?   // which key, down or up, when, whether Secure Input was on

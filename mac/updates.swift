@@ -24,9 +24,24 @@ extension URLSessionConfiguration {
     @objc fileprivate class func memoryOnly() -> URLSessionConfiguration { .ephemeral }
 }
 
+/// Sparkle opens «You're up to date» and its errors from a block of the main queue, which then stands until the alert is closed:
+/// nothing sent there runs, the recording key's presses among it (HoldQ, 27.2, 2026-12-24). Opened from the run loop the same alert
+/// holds nothing.
+private final class Driver: SPUStandardUserDriver {
+    private func later(_ act: @escaping @MainActor () -> Void) {
+        RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { act() } }
+    }
+    override func showUpdateNotFoundWithError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        later { super.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement) }
+    }
+    override func showUpdaterError(_ error: Error, acknowledgement: @escaping () -> Void) {
+        later { super.showUpdaterError(error, acknowledgement: acknowledgement) }
+    }
+}
+
 @MainActor final class Updates: NSObject, SPUStandardUserDriverDelegate {
     static let shared = Updates()
-    private var controller: SPUStandardUpdaterController!
+    private var updater: SPUUpdater!
     private var waiting = false   // a found update sits behind other windows
 
     override init() {
@@ -35,7 +50,8 @@ extension URLSessionConfiguration {
            let b = class_getClassMethod(c, #selector(URLSessionConfiguration.memoryOnly)) { method_exchangeImplementations(a, b) }
         Self.removeEmptyLeftovers()
         super.init()
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
+        updater = SPUUpdater(hostBundle: .main, applicationBundle: .main, userDriver: Driver(hostBundle: .main, delegate: self), delegate: nil)
+        do { try updater.start() } catch { NSLog("Sparkle: %@", error.localizedDescription) }   // a build without its feed or key
     }
 
     private static func removeEmptyLeftovers() {
@@ -48,7 +64,7 @@ extension URLSessionConfiguration {
         if (try? fm.contentsOfDirectory(atPath: mine.path))?.isEmpty == true { try? fm.removeItem(at: mine) }
     }
 
-    @objc func check() { controller.checkForUpdates(nil) }
+    @objc func check() { updater.checkForUpdates() }
 
     // The app was opened by the person: a waiting update comes to the front.
     func appOpened() { if waiting { check() } }
