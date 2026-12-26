@@ -592,7 +592,9 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     var downloading: ASRModel?
     var asked = false
 
-    init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard }
+    let copied: CopiedWatch   // what the person copies while they speak
+
+    init(pasteboard: NSPasteboard) { self.pasteboard = pasteboard; copied = CopiedWatch(pasteboard) }
 
     var current: ASRModel? {
         models.first { $0.id == UserDefaults.standard.string(forKey: "model") && $0.isHere }
@@ -865,7 +867,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // Open at Login (window.swift) sits with its middle 18 pt above this view's top edge, so the rows count down from it.
     func settingsRows() -> NSView {
         let gap: CGFloat = 51, step: CGFloat = 30
-        let pause = 18 - gap, mute = pause - step, paste = mute - gap, copy = paste - step, file = copy - gap, subtitles = file - step - 2, words = subtitles - gap - 2   // middles
+        let pause = 18 - gap, mute = pause - step, paste = mute - gap, copy = paste - step, insert = copy - step, file = insert - gap, subtitles = file - step - 2, words = subtitles - gap - 2   // middles
         let history = words - gap
         let height = -history + 14   // the history row's menu is 28 tall and ends at the bottom edge
         let row = NSView(frame: NSRect(x: 0, y: 0, width: 340, height: height))
@@ -894,6 +896,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         toggle(L("Mute Sound"), "mute", false, mute)
         toggle(L("Paste Text"), "paste", true, paste)
         toggle(L("Copy Text"), "copyText", true, copy)
+        // What is copied during a dictation stands in its text (copied.swift; 2026-12-26).
+        toggle(L("Insert Copied Items"), "insertCopied", true, insert)
         toggle(L("Save Subtitles (.srt)"), "subtitles", false, subtitles)
         // Two actions, not settings: a real push button each in the column of the key buttons, their frame and style (his
         // word 2026-11-10: a dashed «Drop Here» well didn't look clickable). A push button is 28 tall against a switch's
@@ -1340,6 +1344,17 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     func startReadingAhead() {
         recordingNumber = nextNumber(); readTo = 0; lookedAt = 0; looking = false; secondTo = 0; secondLooking = false
         if link != nil { readySecond() }
+        if isOn("insertCopied", true) {
+            copied.takesFile = { [weak self] files in
+                guard let self, self.recording, let l = self.link, l.takesFiles else { return false }   // after the stop Ambo takes none
+                l.say(["is": "copied", "take": self.recordingNumber, "files": files.map(\.path)])
+                return true
+            }
+            copied.start { [weak self] in
+                self?.readySecond()   // its word times will be wanted
+                return self?.recorder.seconds ?? 0
+            }
+        }
         aheadTimer?.invalidate()
         unfinished = History.shared.keep == .never ? nil : Unfinished(); unfinishedTo = 0
         let t = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
@@ -1383,6 +1398,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
     // to Recently Deleted as anything else thrown away, its sound at once and its text as soon as it is read (history.swift, addCancelled).
     func cancel(keep: Bool = true) {
         guard recording else { return }
+        _ = copied.take()
+        if link == nil { secondDone() }
         recording = false
         let n = recordingNumber, call = recorder.hasCall, m = current, language = UserDefaults.standard.string(forKey: "language")
         stopReadingAhead(forget: !keep || call)   // a call's other side is not in what was read
@@ -1574,7 +1591,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             let dead = seconds >= 1 && recorder.listening() != .heard, name = dead ? Recorder.microphoneName() : ""
             let goes = landing?.cancelled == true
             stopReadingAhead(forget: dead || recorder.hasCall)   // a call's other side is not in what was read
-            let call = recorder.hasCall, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            let call = recorder.hasCall, copies = copied.take().filter { link == nil || !$0.attached }, pcm = recorder.stop(), saved = writtenDown(pcm, call: call)
+            if link == nil { secondDone() }   // loaded for the copies, it goes ten minutes from now
             let m = current, language = UserDefaults.standard.string(forKey: "language")
             soundBack()
             // Each kind once in twelve hours: an alert after every dictation of a call took the app the person was in.
@@ -1595,8 +1613,8 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
                 return
             }
             if let l = link {
-                transcribe(pcm, recording: recordingNumber, for: l, id: nil, saved: saved, waiters: takeWaiters(), landing: landing)
-            } else { transcribe(pcm, recording: recordingNumber, into: front, saved: saved, waiters: takeWaiters(), landing: landing) }
+                transcribe(pcm, recording: recordingNumber, for: l, id: nil, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing)
+            } else { transcribe(pcm, recording: recordingNumber, into: front, copies: copies, saved: saved, waiters: takeWaiters(), landing: landing) }
         }
     }
 
@@ -1609,7 +1627,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
 
     // The recording is here and in its copy on disk (`saved`), and both go when this ends. If recognition fails it can be
     // tried again; left at that, its sound waits in Recently Deleted.
-    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, saved: Unfinished?, waiters: [(String) -> Void], landing: Landing? = nil) {
+    func transcribe(_ pcm: [Float], recording: Int, into front: pid_t?, copies: [Copied] = [], saved: Unfinished?, waiters: [(String) -> Void], landing: Landing? = nil) {
         // The model and language that make the text, not those chosen by the time it lands.
         let engine = self.engine, m = current, language = UserDefaults.standard.string(forKey: "language")
         // Ended in STT's own window: it is opened there, but not over a text being corrected when the key was pressed.
@@ -1622,9 +1640,15 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             self.takenBack(landing, pcm, m, language, saved: saved)
         }
         nonisolated(unsafe) let landing = landing   // touched on the main thread alone
+        // The other model's word times, for the places of what was copied: a tenth of the time this reading takes.
+        let times = DispatchGroup(), second = self.second
+        nonisolated(unsafe) var words: [TimedWord] = []   // written before the group ends, read after it
+        if !copies.isEmpty, secondLoaded { second.queue.async(group: times) { if (try? second.transcribe(pcm, recording: recording)) != nil { words = second.words } } }
         engine.aheadOfFiles {
             do {
-                let text = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
+                let said = try engine.transcribeSurely(pcm, recording: recording, model: m?.path.path), by = engine.path
+                times.wait()
+                let text = inserted(copies, in: said, words: words.isEmpty ? engine.words : words)
                 DispatchQueue.main.async {
                     guard self.landed(landing) else { self.readTakenBack(landing, text: text, by: by, m); return }
                     self.deliver(text, into: front)
@@ -1830,7 +1854,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         if stopped, !fileQueue.isEmpty {
             if written.count < texts.count {   // a text whose .txt could not be written is nowhere else
                 pasteboard.clearContents()
-                pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string)
+                pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string); self.copied.own()
             }
             fileJob = nil; fileCount = fileQueue.count; written = []; texts = []; failures = []
             return nextFile(FileJob())
@@ -1841,7 +1865,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         let copied = !texts.isEmpty && (isOn("copyText", true) || written.count < texts.count)
         if copied {
             pasteboard.clearContents()
-            pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string)
+            pasteboard.setString(texts.joined(separator: "\n\n"), forType: .string); self.copied.own()
         }
         if !written.isEmpty {
             files.showDone(written, copied: copied)
@@ -1880,6 +1904,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             restore = nil
             pasteboard.clearContents()
             pasteboard.setString(text, forType: .string)
+            copied.own()
         }
         // It is not where the person looks for it, and nothing shows that: one quiet sound, ⌘V brings it. Not into the next recording.
         if elsewhere, isOn("paste", true), !recording { NSSound(named: "Tink")?.play() }
@@ -1920,6 +1945,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         let count = pasteboard.changeCount
+        copied.own()
         if unread { return }
         restore = (saved, count)
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [self] in
@@ -1928,6 +1954,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
             guard pasteboard.changeCount == count else { return }
             pasteboard.clearContents()
             if !r.items.isEmpty { pasteboard.writeObjects(r.items) }
+            copied.own()
         }
     }
 
@@ -1937,6 +1964,7 @@ final class KeyTap: @unchecked Sendable {   // immutable Core reference; shared 
         restore = nil
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
+        copied.own()
     }
 
     // MARK: quitting
