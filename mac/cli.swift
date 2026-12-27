@@ -206,7 +206,7 @@ private func printJSON(_ obj: Any) -> Never {
                 "created": r.created.map { fmt.string(from: $0) } ?? "",
                 "duration": NSDecimalNumber(value: Int((r.duration * 10).rounded())).dividing(by: NSDecimalNumber(value: 10)),
                 "model": printable(r.model ?? ""),
-                "text": printable(r.text ?? ""),
+                "text": printableLines(r.text ?? ""),
             ]
             if let lang = r.language { d["language"] = printable(lang) }
             if let audio = r.audioURL?.path { d["audio"] = audio }
